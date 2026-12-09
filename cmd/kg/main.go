@@ -46,6 +46,8 @@ type app struct {
 	ready func()
 	// defaultCmd names the command run without arguments ("" = print usage); nil = usage.
 	defaultCmd func() string
+	// brokerTask runs the "KeyGate broker" Scheduled Task for `kg start` (tests); nil = schtasks.exe.
+	brokerTask func() error
 }
 
 func newApp() (*app, error) {
@@ -76,7 +78,7 @@ Dùng: kg <lệnh> [tham số]
   init | set | import | delete | list | session start|end | hash | same | cp | run | resolve | grant | reveal
   conflicts | resolve-conflict | sync | fingerprint
   device request|add|revoke | channel add | recover | approve
-  broker | grants [revoke] | tray (Windows: khay hệ thống, dùng kgw.exe) | policy apply|pin | audit verify|show | hook check | mcp | lock | status | version
+  broker | grants [revoke] | tray (Windows: khay hệ thống, dùng kgw.exe) | start (Windows: bật broker qua task) | policy apply|pin | audit verify|show | hook check | mcp | lock | status | version
 
 Xem docs/CLI.md để biết chi tiết.
 `
@@ -140,6 +142,8 @@ func (a *app) run(args []string) int {
 		err = a.cmdGrants(rest)
 	case "tray":
 		err = a.cmdTray(rest)
+	case "start":
+		err = a.cmdStart(rest)
 	case "policy":
 		err = a.cmdPolicy(rest)
 	case "audit":

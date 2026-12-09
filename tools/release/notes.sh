@@ -31,13 +31,16 @@ Linux (amd64, arm64), installs \`kg\` to \`~/.local/bin\`:
 curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh -s -- --version $tag
 \`\`\`
 
-Windows (amd64, arm64), installs \`kg.exe\` and \`kgw.exe\` to \`%LOCALAPPDATA%\\Programs\\KeyGate\`:
+Windows (amd64, arm64): run \`KeyGate-Setup-${tag}-amd64.exe\` (\`-arm64.exe\` on ARM). It installs
+\`kg.exe\` and \`kgw.exe\` to \`%LOCALAPPDATA%\\Programs\\KeyGate\` without administrator rights,
+adds them to your PATH, registers the \`KeyGate broker\` task (optionally at sign-in) and creates
+the KeyGate shortcut; uninstall it from Settings > Apps, which keeps your vault. Or with PowerShell:
 
 \`\`\`powershell
 \$env:KG_VERSION = '$tag'; irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex
 \`\`\`
 
-Both refuse an archive whose SHA-256 does not match \`SHA256SUMS\`.
+Both scripts refuse an archive whose SHA-256 does not match \`SHA256SUMS\`.
 
 ## Verify a manual download
 

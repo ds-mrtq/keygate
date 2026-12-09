@@ -40,11 +40,26 @@ and ignored by the version computation).
 
 The workflow builds Linux, macOS, and Windows for amd64 and arm64, with cgo
 disabled. Each `kg_<tag>_<os>_<arch>.tar.gz` (Windows: `.zip`) includes
-`LICENSE`, `README.md`, and `kg` (Windows: both `kg.exe` and tray broker
-`kgw.exe`). Every binary is stamped with
+`LICENSE`, `README.md`, and `kg` (Windows: `kg.exe`, tray broker `kgw.exe`,
+`keygate-windows.ps1` and `keygate.ico`). Every binary is stamped with
 `-ldflags "-X main.version=<version> -X main.commit=<sha>"`, so `kg version`
-prints the tag (or `dev-<shortsha>` for dry runs). `SHA256SUMS` lists all six
-archives.
+prints the tag (or `dev-<shortsha>` for dry runs).
+
+The `sign-windows` job also builds the per-user Windows installers
+`KeyGate-Setup-<tag>-amd64.exe` and `KeyGate-Setup-<tag>-arm64.exe` with Inno
+Setup 6 (pinned version, installer checked against its SHA-256) from
+`tools/windows/keygate.iss` through `tools/windows/build-setup.ps1`; when
+Windows signing credentials are configured, the setup and its uninstaller are
+signed too. `SHA256SUMS` lists the six archives and the two setups.
+
+To build a setup locally (Inno Setup 6 installed, `ISCC.exe` on PATH, in its
+usual folder, or passed with `-Iscc`):
+
+```powershell
+go build -trimpath -ldflags "-X main.version=dev" -o raw\kg.exe ./cmd/kg
+go build -trimpath -ldflags "-X main.version=dev -H=windowsgui" -o raw\kgw.exe ./cmd/kg
+powershell -ExecutionPolicy Bypass -File tools\windows\build-setup.ps1 -Version dev -Arch amd64 -BinDir raw -OutDir dist
+```
 
 Before anything is published, `verify-packages` unpacks the Linux amd64
 archive and the Windows amd64 zip on matching runners and requires
@@ -52,7 +67,7 @@ archive and the Windows amd64 zip on matching runners and requires
 them with the install scripts (below).
 
 After publishing, `verify-release` downloads the published assets on Linux and
-Windows, requires all six archives to be present and listed, checks them
+Windows, requires all six archives and both setups to be present and listed, checks them
 against `SHA256SUMS` (`sha256sum -c` on Linux, `Get-FileHash` on Windows), runs
 `gh attestation verify` on every asset, and requires `kg version` of the
 amd64 binary to equal the tag. If it fails, `mark-result` puts a "Verification
@@ -123,10 +138,18 @@ hint if needed; `install.ps1` puts `kg.exe` and `kgw.exe` in
 `gh attestation verify` commands for the downloaded files. `--dir` /
 `-InstallDir` (`KG_INSTALL_DIR`) changes the directory; `--base-url` /
 `-BaseUrl` (`KG_BASE_URL`, a URL or local directory, needs a version) points
-them at other packages. The Release workflow's `verify-install` job uses it to
+them at other packages. `-Autostart` (`KG_AUTOSTART=1`) and `-DesktopShortcut`
+(`KG_DESKTOP_SHORTCUT=1`) also register the `KeyGate broker` task and the
+KeyGate shortcuts with `keygate-windows.ps1` from the zip, the script the setup
+runs. The Release workflow's `verify-install` job uses `-BaseUrl` to
 install the dry-run packages on Linux (also in a bare `ubuntu:24.04` container
 with only `curl` added) and on Windows (PowerShell 5.1 and 7), and requires a
 copy with one byte of each archive flipped to be refused with no file installed.
+On Windows it then checks `install.ps1 -Autostart -DesktopShortcut`, installs
+`KeyGate-Setup-<version>-amd64.exe` silently over it with both options, upgrades
+with both unticked, uninstalls, and checks with `tools/windows/check-install.ps1`
+the files, PATH entry, task (action, principal, trigger), shortcuts and
+Apps & features entry at each step, and that the vault directory survives.
 
 ## Optional native signing
 

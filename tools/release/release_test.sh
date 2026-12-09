@@ -55,7 +55,7 @@ git -C "$scratch/r" tag -d v0.3.0 >/dev/null
 
 notes=$(cd "$scratch/r" && sh "$here/notes.sh" v0.2.1 v0.2.0)
 for want in 'Merged since v0.2.0:' '- sixth (#6)' 'sh -s -- --version v0.2.1' 'sha256sum -c --ignore-missing SHA256SUMS' \
-	'gh attestation verify kg_v0.2.1_linux_amd64.tar.gz --repo ds-mrtq/keygate' "Get-FileHash kg_v0.2.1_windows_amd64.zip"; do
+	'gh attestation verify kg_v0.2.1_linux_amd64.tar.gz --repo ds-mrtq/keygate' "Get-FileHash kg_v0.2.1_windows_amd64.zip" 'KeyGate-Setup-v0.2.1-amd64.exe'; do
 	if printf '%s\n' "$notes" | grep -qF -- "$want"; then echo "ok   notes contain: $want"; else echo "FAIL notes lack: $want"; fail=1; fi
 done
 if printf '%s\n' "$notes" | grep -qF 'fifth (#5)'; then echo 'FAIL notes list a commit before v0.2.0'; fail=1; else echo 'ok   notes list only commits since v0.2.0'; fi

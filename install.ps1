@@ -13,16 +13,25 @@
 #   -BaseUrl <url>      KG_BASE_URL     where the zips and SHA256SUMS are (a URL or a local
 #                                       directory; default: the GitHub release of -Version);
 #                                       needs -Version
+#   -Autostart          KG_AUTOSTART=1  also register the Scheduled Task "KeyGate broker" (runs
+#                                       `kgw.exe tray`) with a trigger at Windows sign-in
+#   -DesktopShortcut    KG_DESKTOP_SHORTCUT=1
+#                                       also create KeyGate shortcuts on the desktop and in the
+#                                       Start menu (they run `kgw.exe start`) and register the task
+#                                       without changing an existing task's sign-in trigger
+# Both use keygate-windows.ps1 from the release zip, the same script KeyGate-Setup runs.
 param(
     [string]$Version = $env:KG_VERSION,
     [string]$InstallDir = $env:KG_INSTALL_DIR,
-    [string]$BaseUrl = $env:KG_BASE_URL
+    [string]$BaseUrl = $env:KG_BASE_URL,
+    [switch]$Autostart = ($env:KG_AUTOSTART -in @('1', 'true')),
+    [switch]$DesktopShortcut = ($env:KG_DESKTOP_SHORTCUT -in @('1', 'true'))
 )
 
 function Install-KeyGate {
     # Progress goes to the console only, so `irm ... | iex` returns nothing to the pipeline.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '')]
-    param([string]$Version, [string]$InstallDir, [string]$BaseUrl)
+    param([string]$Version, [string]$InstallDir, [string]$BaseUrl, [bool]$Autostart, [bool]$DesktopShortcut)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -107,6 +116,11 @@ function Install-KeyGate {
                 throw "kg install: $archive has no $name; nothing installed"
             }
         }
+        $helperName = 'keygate-windows.ps1'
+        $hasHelper = Test-Path -LiteralPath (Join-Path $unpacked $helperName) -PathType Leaf
+        if (($Autostart -or $DesktopShortcut) -and -not $hasHelper) {
+            throw "kg install: $archive has no $helperName (releases before it cannot set up -Autostart or -DesktopShortcut); nothing installed"
+        }
 
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         foreach ($name in $binaries) {
@@ -121,6 +135,10 @@ function Install-KeyGate {
             if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $old -Force }
             Move-Item -LiteralPath "$target.new" -Destination $target -Force
             Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+        }
+        foreach ($name in @($helperName, 'keygate.ico')) {
+            $src = Join-Path $unpacked $name
+            if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $name) -Force }
         }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -153,6 +171,17 @@ function Install-KeyGate {
         $env:Path = "$env:Path;$InstallDir"
     }
 
+    if ($Autostart -or $DesktopShortcut) {
+        # Run as a script block: a .ps1 file would need an execution policy that allows it.
+        $helper = [scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $InstallDir $helperName)))
+        $kgw = Join-Path $InstallDir 'kgw.exe'
+        $mode = if ($Autostart) { 'On' } else { 'Keep' }
+        & $helper -Action Register -Kgw $kgw -Autostart $mode | ForEach-Object { Write-Host $_ }
+        if ($DesktopShortcut) {
+            & $helper -Action Shortcuts -Kgw $kgw -Desktop -StartMenu | ForEach-Object { Write-Host $_ }
+        }
+    }
+
     Write-Host ''
     Write-Host 'Optional: check the build provenance attestation with the GitHub CLI (gh):'
     Write-Host "  gh release download $Version --repo $repo -p $archive -p SHA256SUMS"
@@ -172,4 +201,4 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     [void][KeyGateInstall.Native]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
 }
 
-Install-KeyGate -Version $Version -InstallDir $InstallDir -BaseUrl $BaseUrl
+Install-KeyGate -Version $Version -InstallDir $InstallDir -BaseUrl $BaseUrl -Autostart ([bool]$Autostart) -DesktopShortcut ([bool]$DesktopShortcut)
