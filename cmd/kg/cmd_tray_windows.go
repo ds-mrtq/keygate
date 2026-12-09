@@ -30,13 +30,22 @@ var procGetConsoleWindow = syscall.NewLazyDLL("kernel32.dll").NewProc("GetConsol
 // (built -H=windowsgui) started from Explorer, where usage would go nowhere. kg.exe run by a
 // program without a console still has its stderr pipe, so it keeps printing usage.
 func defaultCommand() string {
+	if noConsole() {
+		return "tray"
+	}
+	return ""
+}
+
+// noConsole: no console window and no stderr handle, so text written to a.out/a.errw is lost
+// (kgw.exe started from Explorer or a shortcut).
+func noConsole() bool {
 	if h, _, _ := procGetConsoleWindow.Call(); h != 0 {
-		return ""
+		return false
 	}
 	if h, err := syscall.GetStdHandle(syscall.STD_ERROR_HANDLE); err == nil && h != 0 && h != syscall.InvalidHandle {
-		return ""
+		return false
 	}
-	return "tray"
+	return true
 }
 
 const trayLogName = "broker.log"

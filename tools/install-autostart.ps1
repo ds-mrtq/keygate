@@ -3,18 +3,13 @@
 #   powershell -ExecutionPolicy Bypass -File tools\install-autostart.ps1           # dang ky
 #   powershell -ExecutionPolicy Bypass -File tools\install-autostart.ps1 -Remove   # go
 # kgw.exe: go build -ldflags "-H=windowsgui" -o "$(go env GOPATH)/bin/kgw.exe" ./cmd/kg
+# Ban cai bang KeyGate-Setup hoac install.ps1 -Autostart dung chung tools/windows/keygate-windows.ps1.
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
-$name = 'KeyGate broker'
+$helper = Join-Path $PSScriptRoot 'windows\keygate-windows.ps1'
 if ($Remove) {
-  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
-  "Da go task '$name'."
+  & $helper -Action Unregister
   return
 }
 $kgw = (Get-Command kgw.exe -ErrorAction Stop).Source
-$action = New-ScheduledTaskAction -Execute $kgw -Argument 'tray'
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-"Da dang ky task '$name': $kgw tray (khi dang nhap)."
+& $helper -Action Register -Kgw $kgw -Autostart On

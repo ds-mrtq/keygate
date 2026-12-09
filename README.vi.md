@@ -148,8 +148,26 @@ Nếu `sha256sum` không in `OK`, tệp tải về không phải tệp đã phá
 
 ### 2. Cài trên Windows
 
-Trong PowerShell, bằng script (cài `kg.exe` và `kgw.exe` vào `%LOCALAPPDATA%\Programs\KeyGate`
-và thêm thư mục đó vào PATH của người dùng, không cần quyền quản trị):
+Cách dễ nhất là bộ cài: tải `KeyGate-Setup-<version>-amd64.exe` (máy ARM dùng `-arm64.exe`) từ
+[trang Releases](https://github.com/ds-mrtq/keygate/releases) rồi chạy. Bộ cài không cần quyền
+quản trị và:
+
+- cài `kg.exe` và `kgw.exe` vào `%LOCALAPPDATA%\Programs\KeyGate`, thêm thư mục đó vào PATH của
+  người dùng;
+- đăng ký Scheduled Task `KeyGate broker` chạy broker khay (`kgw tray`). Ô **Khởi động KeyGate cùng
+  Windows** được chọn (mặc định) thì task chạy mỗi lần đăng nhập; bỏ chọn thì task vẫn còn và chỉ
+  chạy khi được gọi. Agent bật lại broker bằng `Start-ScheduledTask -TaskName 'KeyGate broker'`;
+- tạo shortcut **KeyGate** trong Start menu, và trên Desktop khi ô **Tạo shortcut trên Desktop** được
+  chọn (mặc định). Shortcut chạy `kgw start`: bật broker qua task, hoặc báo KeyGate đang chạy;
+- khi nâng cấp, tắt khay đang chạy trước rồi bật lại sau khi cài xong.
+
+Gỡ trong Settings > Apps > Installed apps > KeyGate: dừng broker, xóa task, shortcut và mục PATH.
+Vault (`%USERPROFILE%\.keygate`, hoặc `KG_HOME`) được giữ nguyên. Bộ cài có trong `SHA256SUMS`
+giống các file nén bên dưới.
+
+Hoặc trong PowerShell, bằng script (cài `kg.exe` và `kgw.exe` vào `%LOCALAPPDATA%\Programs\KeyGate`
+và thêm thư mục đó vào PATH của người dùng, không cần quyền quản trị; chạy trước
+`$env:KG_AUTOSTART = 1; $env:KG_DESKTOP_SHORTCUT = 1` để có task và shortcut như bộ cài):
 
 <!-- quickstart:windows-install-script -->
 ```powershell
@@ -257,7 +275,7 @@ Lệnh hỏi mật khẩu chủ mới hai lần, rồi in **khóa giấy** một
 Trên Windows, khóa thiết bị được bảo vệ bằng tài khoản Windows của bạn, nên không có mật khẩu
 thiết bị.
 
-Chạy broker khay: chạy `kgw tray`, hoặc nhấp đúp `kgw.exe`. Windows Hello hỏi khuôn mặt, vân tay
+Chạy broker khay: mở shortcut **KeyGate** (nếu cài bằng bộ cài), chạy `kgw tray`, hoặc nhấp đúp `kgw.exe`. Windows Hello hỏi khuôn mặt, vân tay
 hoặc PIN, và biểu tượng khay chuyển xanh. Sau đó (khối lệnh ghi đè `$HOME\.keygate\policy.yaml`: nếu bạn
 đã dùng KeyGate, hãy chép policy của mình ra chỗ an toàn trước):
 

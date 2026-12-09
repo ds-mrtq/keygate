@@ -363,3 +363,10 @@ func MessageBox(title, text string) {
 	m, _ := windows.UTF16PtrFromString(text)
 	procMessageBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x10|0x40000|0x10000) // ICONERROR|TOPMOST|SETFOREGROUND
 }
+
+// InfoBox shows a blocking information box (kgw start when the broker already runs).
+func InfoBox(title, text string) {
+	t, _ := windows.UTF16PtrFromString(title)
+	m, _ := windows.UTF16PtrFromString(text)
+	procMessageBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x40|0x40000|0x10000) // ICONINFORMATION|TOPMOST|SETFOREGROUND
+}

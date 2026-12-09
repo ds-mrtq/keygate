@@ -148,8 +148,29 @@ If `sha256sum` does not print `OK`, the download is not the published file and n
 
 ### 2. Install on Windows
 
-In PowerShell, with the script (installs `kg.exe` and `kgw.exe` to
-`%LOCALAPPDATA%\Programs\KeyGate` and adds it to your user PATH, no administrator rights):
+The easiest way is the installer: download `KeyGate-Setup-<version>-amd64.exe` (`-arm64.exe` on an
+ARM machine) from the [Releases page](https://github.com/ds-mrtq/keygate/releases) and run it. It
+needs no administrator rights and:
+
+- installs `kg.exe` and `kgw.exe` to `%LOCALAPPDATA%\Programs\KeyGate` and adds that directory to
+  your user PATH;
+- registers the Scheduled Task `KeyGate broker`, which runs the tray broker (`kgw tray`). With
+  **Start KeyGate when I sign in to Windows** ticked (the default) it starts at every sign-in;
+  unticked, the task stays and starts only when asked. Agents start the broker again with
+  `Start-ScheduledTask -TaskName 'KeyGate broker'`;
+- creates a **KeyGate** shortcut in the Start menu, and on the desktop with **Create a desktop
+  shortcut** ticked (the default). The shortcut runs `kgw start`: it starts the broker through the
+  task, or says KeyGate is already running;
+- on an upgrade, closes the running tray first and starts it again afterwards.
+
+Uninstall it from Settings > Apps > Installed apps > KeyGate: that stops the broker and removes the
+task, the shortcuts and the PATH entry. Your vault (`%USERPROFILE%\.keygate`, or `KG_HOME`) stays.
+The setup is listed in `SHA256SUMS` like the archives below.
+
+Or in PowerShell, with the script (installs `kg.exe` and `kgw.exe` to
+`%LOCALAPPDATA%\Programs\KeyGate` and adds it to your user PATH, no administrator rights; run
+`$env:KG_AUTOSTART = 1; $env:KG_DESKTOP_SHORTCUT = 1` first to get the task and the shortcuts as the
+installer sets them up):
 
 <!-- quickstart:windows-install-script -->
 ```powershell
@@ -260,7 +281,7 @@ It asks for a new master password twice, then prints a **paper key** once: write
 it off this machine. On Windows the device key is protected by your Windows account, so there is
 no device password.
 
-Start the tray broker: run `kgw tray`, or double-click `kgw.exe`. Windows Hello asks for your face,
+Start the tray broker: open the **KeyGate** shortcut (installer), run `kgw tray`, or double-click `kgw.exe`. Windows Hello asks for your face,
 fingerprint or PIN, and the tray icon turns green. Then (the block replaces `$HOME\.keygate\policy.yaml`: if you
 already use KeyGate, copy your policy somewhere safe first):
 
