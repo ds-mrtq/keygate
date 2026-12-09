@@ -39,8 +39,9 @@ if ($State -eq 'Installed') {
         Expect ("$($task.Principal.LogonType)" -eq 'Interactive' -and "$($task.Principal.RunLevel)" -eq 'Limited') "task is interactive and not elevated ($($task.Principal.LogonType), $($task.Principal.RunLevel))"
         Expect ($task.Settings.ExecutionTimeLimit -eq 'PT0S') "task has no time limit ($($task.Settings.ExecutionTimeLimit))"
         Expect ("$($task.Settings.MultipleInstances)" -eq 'IgnoreNew') "task runs one instance ($($task.Settings.MultipleInstances))"
-        $logon = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count
-        $others = @($task.Triggers | Where-Object { $_.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' }).Count
+        $triggers = @($task.Triggers | Where-Object { $_ }) # no trigger: Triggers is $null, not empty
+        $logon = @($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count
+        $others = @($triggers | Where-Object { $_.CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger' }).Count
         Expect ($logon -eq [int]$Autostart -and $others -eq 0) "task has $([int]$Autostart) sign-in trigger(s) and no other (found $logon, $others)"
     }
     $shell = New-Object -ComObject WScript.Shell
