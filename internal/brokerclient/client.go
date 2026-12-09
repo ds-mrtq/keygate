@@ -16,7 +16,7 @@ import (
 )
 
 // ErrNoBroker means nothing is listening on the broker socket (fail closed).
-var ErrNoBroker = errors.New("broker không chạy: chạy kgw tray (hoặc kg broker trong terminal)")
+var ErrNoBroker = errors.New("broker không chạy: " + noBrokerHint)
 
 // Error is a failure reported by the broker.
 type Error struct {

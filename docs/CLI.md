@@ -10,6 +10,8 @@ Khi chạy test cần build tag: `go test -tags kgtest ./...` (backend khóa thi
 
 Client mỏng qua socket `KG_HOME/broker.sock`. Broker không chạy = từ chối (hỏng an toàn). Broker giữ khóa `KG_HOME/lock` khi đang mở; lệnh chủ (`device add|revoke`, `fingerprint`) báo "dừng broker (Ctrl+C trong cửa sổ broker) rồi chạy lại" nếu bị khóa.
 
+Bật lại broker khi `kg` báo "broker không chạy": Windows dùng `Start-ScheduledTask -TaskName 'KeyGate broker'` (task do `tools/install-autostart.ps1` tạo, chạy `kgw.exe tray`; chưa cài task thì chạy script đó hoặc `kgw tray`); nền khác `kg broker` trong terminal. Không bật `kgw tray` từ shell của agent (Orca/omp/IDE): tiến trình nằm trong job object của phiên agent và bị diệt khi phiên đóng, còn task do Task Scheduler khởi động nên sống độc lập.
+
 | Lệnh | Việc |
 |---|---|
 | `kg broker [--idle 0] [--lock-on-screen-lock] [--approval-wait 270s]` | Chạy foreground trong terminal của bạn. Lắng nghe socket trước, rồi mở khóa nền (Windows Hello / Touch ID; Linux nhập mật khẩu thiết bị tại TTY broker); Hello bị từ chối thì broker vẫn chạy ở trạng thái khóa. Khi start dọn `KG_HOME/run/`. **Mặc định không tự khóa** (`--idle 0`, không khóa theo khóa màn hình): Win+L không đổi gì với agent. `--idle <thời lượng>` bật tự khóa khi rảnh (ngoài phiên); `--lock-on-screen-lock` khóa khi khóa màn hình (ngoài phiên). `--approval-wait` là thời gian một lệnh chờ người duyệt trước khi nhận `pending` (mặc định 270 giây, dưới giới hạn 300 giây của tool agent). Khóa xong xóa vault key, nhả `KG_HOME/lock`, xóa mọi grant tạm (grant bền còn). |
