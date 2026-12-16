@@ -212,18 +212,22 @@ jobs:
             exit 0
           }
           $cert = Join-Path $env:RUNNER_TEMP 'release-signing.pfx'
+          $thumb = $null
           try {
             [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $pw = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+            $thumb = (Import-PfxCertificate -FilePath $cert -CertStoreLocation Cert:\CurrentUser\My -Password $pw).Thumbprint
             $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
               Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
             if (!$signtool) { throw 'Windows SDK signtool.exe not found' }
             Get-ChildItem raw/windows -Recurse -Filter '*.exe' | ForEach-Object {
-              & $signtool sign /f $cert /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+              & $signtool sign /sha1 $thumb /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
               if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
               & $signtool verify /pa $_.FullName
               if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
             }
           } finally {
+            if ($thumb) { Remove-Item "Cert:\CurrentUser\My\$thumb" -Force -ErrorAction SilentlyContinue }
             Remove-Item $cert -Force -ErrorAction SilentlyContinue
           }
       - uses: actions/upload-artifact@v4
@@ -260,13 +264,16 @@ jobs:
           $sign = @{}
           $signtool = $null
           $cert = Join-Path $env:RUNNER_TEMP 'setup-signing.pfx'
+          $thumb = $null
           try {
             if ($env:PUBLISH -eq 'true' -and $env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
               [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+              $pw = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+              $thumb = (Import-PfxCertificate -FilePath $cert -CertStoreLocation Cert:\CurrentUser\My -Password $pw).Thumbprint
               $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
                 Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
               if (!$signtool) { throw 'Windows SDK signtool.exe not found' }
-              $sign.SignTool = "`$q$signtool`$q sign /f `$q$cert`$q /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `$f"
+              $sign.SignTool = "`$q$signtool`$q sign /sha1 $thumb /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `$f"
             }
             foreach ($arch in 'amd64', 'arm64') {
               & ./tools/windows/build-setup.ps1 -Version $env:VERSION -Arch $arch -BinDir "raw/windows/$arch" -OutDir setup @sign
@@ -278,6 +285,7 @@ jobs:
               }
             }
           } finally {
+            if ($thumb) { Remove-Item "Cert:\CurrentUser\My\$thumb" -Force -ErrorAction SilentlyContinue }
             Remove-Item $cert -Force -ErrorAction SilentlyContinue
           }
       - uses: actions/upload-artifact@v4
