@@ -409,6 +409,38 @@ func TestRemotePendingThenAllowThenRerun(t *testing.T) {
 	r.engineIdle()
 }
 
+// An open request nobody answers disappears from the status count and the phone once PendingTTL is over,
+// with no other request or decision to trigger it. The view must go out as a change, not as a heartbeat.
+func TestRemoteExpiredRequestLeavesOnItsOwn(t *testing.T) {
+	var shift atomic.Int64
+	r := newRemoteFix(t, rcfg{mod: func(c *Config) {
+		c.ApprovalWait = 300 * time.Millisecond
+		c.RemoteBeat = time.Hour
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
+	}})
+	req := helperRun(t, r.fixture, "")
+	r.locked.Store(true)
+	ch, _ := r.runAsync(req)
+	r.waitPending()
+	if o := r.await(ch); code(o.err) != wire.CodePending {
+		t.Fatalf("want pending, got %+v", o)
+	}
+	if n := r.b.publishedCount(); n != 1 {
+		t.Fatalf("open requests %d, want 1", n)
+	}
+	shift.Store(int64(31 * time.Minute))
+	if n := r.b.publishedCount(); n != 0 {
+		t.Fatalf("an expired request is still counted: %d", n)
+	}
+	r.waitView("expired request gone", func(v remote.View) bool { return len(v.Pending) == 0 })
+	r.b.rmu.Lock()
+	n := len(r.b.pending)
+	r.b.rmu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d expired requests kept", n)
+	}
+}
+
 // (4) a decision with a wrong digest is dropped; the right one still works.
 func TestRemoteWrongDigestDropped(t *testing.T) {
 	r := newRemoteFix(t, rcfg{})

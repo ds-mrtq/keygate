@@ -214,6 +214,7 @@ func (b *Broker) remoteLoop(ctx context.Context) {
 }
 
 func (b *Broker) remoteTick(ctx context.Context, lastPost *time.Time) error {
+	b.sweep()
 	b.mu.Lock()
 	s := b.sess
 	b.mu.Unlock()
@@ -471,10 +472,8 @@ func (b *Broker) buildView(s *session, rebuild bool) remote.View {
 	v.Grants = b.grantViews()
 	b.rmu.Lock()
 	v.Pending = []remote.Pending{}
-	for _, pr := range b.pending {
-		if pr.published && !pr.closed {
-			v.Pending = append(v.Pending, pr.p)
-		}
+	for _, pr := range b.openLocked() {
+		v.Pending = append(v.Pending, pr.p)
 	}
 	v.Results = append([]remote.CmdResult{}, b.results...)
 	b.rmu.Unlock()

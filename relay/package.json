@@ -10,7 +10,8 @@
     "check": "tsc --noEmit",
     "smoke": "node test/smoke.mjs",
     "test:proto": "node test/proto.test.mjs",
-    "test:card": "node test/card.test.mjs"
+    "test:card": "node test/card.test.mjs",
+    "test:send": "node test/send.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261109.1",

@@ -2,6 +2,7 @@
 // textContent / createElement (never HTML strings). Layout mirrors prototype giao diện (không kèm repo).
 import * as P from "./proto.js";
 import * as DB from "./store.js";
+import { relayQueue, unheard, Yielded } from "./send.js";
 import { bannerText, isProdName, layout, legacyCard, parseCard, spellMarks } from "./card.js";
 
 const root = document.getElementById("root");
@@ -75,38 +76,27 @@ function randomLabel(alphabet, n) {
 
 let sess = null; // {vault, pin, dev, label, edKey, xKey, edPub, xPub}
 let lastT = 0;
-let chain = Promise.resolve();
+const queue = relayQueue();
 
-/** Signed relay request; requests run one at a time so KG-Time stays strictly increasing. */
-function signedFetch(method, pathQuery, body) {
-  const run = async () => {
+/** Signed relay request; requests run one at a time so KG-Time stays strictly increasing (kind: see relayQueue). */
+function signedFetch(method, pathQuery, body, kind) {
+  return queue.run(async (signal) => {
     let res;
     for (let attempt = 0; attempt < 2; attempt++) {
       const t = Math.max(Date.now(), lastT + 1);
       lastT = t;
       const hdr = await P.signRelay(sess.edKey, sess.dev, method, pathQuery, P.isoMs(t), body ?? null);
-      const init = { method, headers: hdr, cache: "no-store" };
+      const init = { method, headers: hdr, cache: "no-store", signal };
       if (body != null) {
         init.body = body;
         init.headers["Content-Type"] = "text/plain; charset=utf-8";
       }
-      // iOS may freeze a request while the app is in the background; a hung fetch would block every
-      // later signed request (one-at-a-time chain), so give up after 15 s and let the caller retry.
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 15000);
-      try {
-        const r = await fetch(pathQuery, { ...init, signal: ac.signal });
-        res = { status: r.status, text: await r.text() };
-      } finally {
-        clearTimeout(timer);
-      }
+      const r = await fetch(pathQuery, init);
+      res = { status: r.status, text: await r.text() };
       if (res.status !== 401) break; // 401 = relay did not process it: retry once with a fresh time
     }
     return res;
-  };
-  const p = chain.then(run, run);
-  chain = p.catch(() => {});
-  return p;
+  }, kind);
 }
 
 // ---------- device keys ----------
@@ -376,7 +366,9 @@ let clockErr = false;
 let revoked = false;
 const views = new Map(); // from -> {ver, view}
 const have = new Map(); // from -> last ver seen (this run only)
-const decided = new Set(); // "from/rid" already answered here
+const decided = new Map(); // "from/rid" -> {at, choice}: answered here and taken by the relay
+const notices = new Map(); // "from/rid" -> what the reopened card says
+let viewReadAt = 0; // when the state now shown was asked for
 const later = new Set(); // "from/rid" put off with "Để sau"
 const cards = new Map(); // "from/rid" -> what buildCard returns
 const waiters = new Map(); // cid -> resolve(result)
@@ -395,7 +387,7 @@ const stateOf = (v) => (!v || !v.unlocked ? "locked" : v.session ? "session" : "
 const livePending = (v) => (v ? v.pending.filter((p) => p.exp * 1000 > Date.now()) : []);
 
 async function loadMembers() {
-  const r = await signedFetch("GET", `/v/${sess.vault}/members?since=0`, null);
+  const r = await signedFetch("GET", `/v/${sess.vault}/members?since=0`, null, "idle");
   if (r.status === 401 || r.status === 403) {
     clockErr = true;
     return false;
@@ -443,7 +435,8 @@ async function handleView({ from, ver, body }) {
 
 async function pollOnce() {
   const hv = [...have].map(([k, v]) => `${k}:${v}`).join(",");
-  const r = await signedFetch("GET", `/v/${sess.vault}/view/${sess.dev}${hv ? "?have=" + hv : ""}`, null);
+  const at = Date.now();
+  const r = await signedFetch("GET", `/v/${sess.vault}/view/${sess.dev}${hv ? "?have=" + hv : ""}`, null, "idle");
   if (r.status === 401 || r.status === 403) {
     clockErr = true;
     return;
@@ -451,14 +444,34 @@ async function pollOnce() {
   if (r.status !== 200) throw new Error(`view HTTP ${r.status}`);
   clockErr = false;
   for (const v of JSON.parse(r.text).views) await handleView(v);
+  viewReadAt = at;
+  reopenUnheard();
 }
 
-async function sendEnvelope(to, obj) {
+/** An answer the relay took but the laptop has not acted on: its request comes back and says so. */
+function reopenUnheard() {
+  const listed = new Set([...views].flatMap(([from, { view }]) => livePending(view).map((p) => `${from}/${p.rid}`)));
+  for (const key of unheard(decided, listed, viewReadAt)) {
+    const { at, choice } = decided.get(key);
+    decided.delete(key);
+    cards.delete(key); // rebuilt with working buttons
+    notices.set(key, `Laptop chưa nhận được lựa chọn “${CHOICE_TEXT[choice]}” gửi lúc ${hhmm(at)}. Hãy bấm lại.`);
+    viewsChanged = true;
+  }
+}
+
+async function sendEnvelope(to, obj, kind) {
   const d = keyHolders().find((x) => x.dev === to);
   if (!d) throw new Error("Không biết máy nhận");
   const id = P.newId();
-  const line = await P.sealEnvelope(sess.vault, { dev: sess.dev, edPriv: sess.edKey }, to, d.xPub, JSON.stringify(obj), Date.now(), { id });
-  const r = await signedFetch("PUT", `/v/${sess.vault}/msg/${to}/${id}`, line);
+  const line = await P.sealEnvelope(sess.vault, { dev: sess.dev, edPriv: sess.edKey }, to, d.xPub, JSON.stringify(obj), sealTime(to), { id });
+  let r;
+  try {
+    r = await signedFetch("PUT", `/v/${sess.vault}/msg/${to}/${id}`, line, kind);
+  } catch (e) {
+    if (e instanceof Yielded) throw e;
+    throw new Error("Chưa gửi được, mất kết nối tới máy chủ relay. Hãy thử lại.");
+  }
   if (r.status === 201) {
     fastUntil = Date.now() + 20000;
     wake?.();
@@ -469,11 +482,17 @@ async function sendEnvelope(to, obj) {
   throw new Error(`Máy chủ từ chối (HTTP ${r.status})`);
 }
 
+/**
+ * The laptop drops messages dated before it started. A phone clock a little behind must not make an
+ * answer to a request it has just shown look older than that, so the time is never before that state.
+ */
+const sealTime = (to) => Math.max(Date.now(), views.get(to)?.view.time ?? 0);
+
 /** Sends a command to one machine; resolves with the cid. */
-async function sendCommand(to, op, args) {
+async function sendCommand(to, op, args, kind) {
   const v = views.get(to)?.view;
   const cid = P.newId();
-  await sendEnvelope(to, { kind: "command", cid, boot: v ? v.boot : 0, op, args });
+  await sendEnvelope(to, { kind: "command", cid, boot: v ? v.boot : 0, op, args }, kind);
   return cid;
 }
 function waitResult(cid, ms) {
@@ -492,7 +511,7 @@ function waitResult(cid, ms) {
 async function refreshAll() {
   for (const d of keyHolders()) {
     try {
-      await sendCommand(d.dev, "refresh", {});
+      await sendCommand(d.dev, "refresh", {}, "idle");
     } catch {
       /* next poll reports the problem */
     }
@@ -507,6 +526,7 @@ async function loop() {
     if (document.visibilityState === "visible") {
       const before = `${netErr}|${clockErr}|${revoked}|${ui.fatal}`;
       viewsChanged = false;
+      let yielded = false;
       try {
         if (!members && !(await loadMembers())) throw new Error("clock");
         if (first && members) {
@@ -516,7 +536,8 @@ async function loop() {
         await pollOnce();
         netErr = false;
       } catch (e) {
-        if (e?.message !== "clock") netErr = true;
+        yielded = e instanceof Yielded;
+        if (e?.message !== "clock" && !yielded) netErr = true;
         if (e?.message === P.ROLLBACK_MSG) {
           loopOn = false;
           clockErr = false;
@@ -532,6 +553,7 @@ async function loop() {
       }
       // Re-render only on change: rebuilding buttons under a finger would swallow the tap.
       if (viewsChanged || before !== `${netErr}|${clockErr}|${revoked}|${ui.fatal}`) renderAll();
+      if (yielded && !queue.urgent) continue; // dropped because the app came back: ask again now
     }
     const ms = Date.now() < fastUntil ? FAST_MS : POLL_MS;
     await Promise.race([sleep(ms), new Promise((r) => (wake = r))]);
@@ -541,6 +563,7 @@ async function loop() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && ui) {
+    queue.dropIdle(); // left over from before the app went to the background, it may never answer
     wake?.();
     refreshAll();
   }
@@ -882,7 +905,7 @@ function openRequests(v) {
   const list = livePending(v).sort((a, b) => a.created - b.created);
   const keep = new Set(list.map((p) => `${sel}/${p.rid}`));
   for (const k of [...cards.keys()]) if (!keep.has(k) && k !== closing) cards.delete(k);
-  for (const k of [...later]) if (!keep.has(k)) later.delete(k);
+  for (const m of [later, notices]) for (const k of [...m.keys()]) if (!keep.has(k)) m.delete(k);
   return list.map((p) => {
     const key = `${sel}/${p.rid}`;
     if (!cards.has(key)) cards.set(key, buildCard(sel, p));
@@ -1004,7 +1027,8 @@ function tickCards() {
   const v = current();
   // An expired request leaves the screen, a silent laptop says so, without waiting for the next update.
   const cur = cards.get(shown);
-  if (cur && cur.key !== closing && (cur.p.exp * 1000 <= Date.now() || (isStale(v) && ui.rqState.className === ""))) renderAll();
+  const expired = [...cards.values()].some((c) => c.key !== closing && c.p.exp * 1000 <= Date.now());
+  if (expired || (cur && cur.key !== closing && (isStale(v) && ui.rqState.className === ""))) renderAll();
 }
 
 function diffNode(detail) {
@@ -1110,7 +1134,8 @@ function buildCard(from, p) {
   const { nodes, question, red } = layout(card, p);
   const danger = red || unread;
   const c = { key: `${from}/${p.rid}`, p, from, card, btns: [], sending: false, armed: 0, next: null, left: h("span", { class: "rq-left" }, leftText(p)) };
-  const err = h("p", { class: "rq-alert", role: "alert", hidden: true });
+  const notice = notices.get(c.key);
+  const err = h("p", { class: "rq-alert", role: "alert", hidden: !notice }, notice);
   const mk = (text, cls, choice) => {
     if (!p.choices.includes(choice)) return null;
     const b = h("button", { class: `rq-btn ${cls}`, type: "button" }, text);
@@ -1146,9 +1171,9 @@ function buildCard(from, p) {
   });
   c.below = h("button", { class: "rq-below", type: "button", hidden: true }, h("span", null, "Còn nội dung bên dưới", rqIcon("down")));
   c.below.addEventListener("click", () => ui.rqMain.scrollTo({ top: ui.rqMain.scrollHeight, behavior: "smooth" }));
-  const deny = mk("Từ chối", "", "deny");
-  c.allow = mk("Cho phép", danger ? "danger" : "primary", "allow");
-  c.session = card.session ? mk("Cho phép và mở phiên làm việc", "tinted rq-btn-alt", "session") : null;
+  const deny = mk(CHOICE_TEXT.deny, "", "deny");
+  c.allow = mk(CHOICE_TEXT.allow, danger ? "danger" : "primary", "allow");
+  c.session = card.session ? mk(CHOICE_TEXT.session, "tinted rq-btn-alt", "session") : null;
   c.dock = h("div", { class: "rq-dock" }, c.below, err,
     h("div", { class: deny && c.allow ? "rq-btns two" : "rq-btns" }, deny, c.redBtn, c.allow),
     c.session, c.session ? h("p", { class: "rq-dock-note" }, card.session) : null,
@@ -1178,22 +1203,27 @@ function updateBelow() {
   c.below.hidden = n > 0 || m.scrollHeight - m.scrollTop - m.clientHeight < 12;
 }
 
+const CHOICE_TEXT = { allow: "Cho phép", deny: "Từ chối", session: "Cho phép và mở phiên làm việc" };
 const DONE_TEXT = { allow: "Đã cho phép", deny: "Đã từ chối", session: "Đã cho phép và mở phiên" };
 async function decide(c, choice, btn, err) {
+  if (c.p.exp * 1000 <= Date.now()) return renderAll();
   c.sending = true;
   for (const b of c.btns) b.disabled = true;
   err.hidden = true;
+  btn.textContent = "Đang gửi…"; // stays until the relay has it
   try {
     const digest = await P.pendingDigest(c.p);
-    await sendEnvelope(c.from, { kind: "decision", rid: c.p.rid, digest, choice });
+    await sendEnvelope(c.from, { kind: "decision", rid: c.p.rid, digest, choice }, "urgent");
   } catch (e) {
+    btn.textContent = CHOICE_TEXT[choice];
     err.textContent = e.message;
     err.hidden = false;
     c.sending = false;
     for (const b of c.btns) b.disabled = false;
     return;
   }
-  decided.add(c.key);
+  notices.delete(c.key);
+  decided.set(c.key, { at: Date.now(), choice });
   closing = c.key;
   btn.replaceChildren(rqIcon("check"), DONE_TEXT[choice]);
   btn.classList.add("is-chosen");
