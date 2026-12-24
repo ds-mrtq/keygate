@@ -8,6 +8,7 @@ type ReviewDoc struct {
 	Chain     string      `json:"chain"`     // ancestors, "bash.exe ← omp.exe", or ""
 	Action    string      `json:"action"`    // one line: what approving does
 	Note      string      `json:"note"`      // one short explanatory sentence
+	Claim     string      `json:"claim"`     // the agent's own words (Claim.PlainText), "" = none to show
 	Badges    []Badge     `json:"badges"`
 	Rows      []ReviewRow `json:"rows"`
 	Text      string      `json:"text"`

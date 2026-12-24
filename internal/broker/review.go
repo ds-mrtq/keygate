@@ -102,7 +102,7 @@ func policyReview(polPath string, base, p *policy.Policy, oldVer uint64, secrets
 	warns, keptProd := policy.Warnings(base, p)
 	doc := &approve.ReviewDoc{
 		Action: fmt.Sprintf("xin áp dụng policy.yaml thành v%d", oldVer+1),
-		Note:   "Policy quyết định chương trình nào được nhận secret nào khi chạy kg run. Áp dụng xong, phiên làm việc và grant tạm bị hủy.",
+		Note:   "Policy quyết định chương trình nào được nhận secret nào khi chạy kg run. Áp dụng xong, quyền tạm bị hủy.",
 	}
 	var t strings.Builder
 	fmt.Fprintf(&t, "Việc cần duyệt: áp dụng %s thành policy v%d.\n", approve.Sanitize(polPath, 500), oldVer+1)
@@ -172,64 +172,72 @@ func warnRow(w policy.Warning) approve.ReviewRow {
 		What: approve.Sanitize(w.Msg, 500), Detail: approve.Sanitize(w.Text(), 1000)}
 }
 
+// levelLabel is the first column of a change row.
+var levelLabel = map[policy.Level]string{policy.LevelDanger: "Nới quyền", policy.LevelWiden: "Mở thêm", policy.LevelChange: "Đổi",
+	policy.LevelNarrow: "Bớt", policy.LevelUnknown: "Không rõ"}
+
 func changeRow(c policy.Change) approve.ReviewRow {
+	x := policy.Explain(c)
 	r := approve.ReviewRow{Group: approve.GroupChange, Op: c.Op, Secret: approve.Sanitize(c.Secret, 200), Prod: c.Prod,
-		Approval: approve.Sanitize(c.Approval, 100), TTL: approve.Sanitize(c.TTL, 50), Detail: sanitizeLines(c.Text(), 2000)}
-	switch c.Op {
-	case policy.ChangeAdd:
-		r.Label, r.What = "Thêm", shortCmds(c.Commands)
-		for _, f := range c.Fields { // max_runtime, allow_as: otherwise only in the detail pane
-			r.What += "; " + f.Label + ": " + f.New
-		}
-	case policy.ChangeDel:
-		r.Label = "Bỏ"
-		if c.Fallback != "" {
-			r.What = fmt.Sprintf("rơi về %s: %s", c.Fallback, shortCmds(c.Commands))
-			for _, f := range c.Fields {
-				r.What += "; " + f.Label + ": " + f.New
-			}
-		} else {
-			r.What = "không lệnh nào được nhận nữa"
-		}
-	case policy.ChangeOracle:
-		r.Label, r.Secret, r.What = "Sửa", "(công cụ Oracle)", "đổi chương trình được cầm mật khẩu DB"
-	default:
-		r.Label = "Sửa"
-		var w []string
-		for _, f := range c.Fields { // settings first: a long command list must not truncate them away
-			w = append(w, f.Label+": "+f.Old+" → "+f.New)
-		}
-		for _, x := range c.Added {
-			w = append(w, "+ "+shortCmd(x))
-		}
-		for _, x := range c.Removed {
-			w = append(w, "− "+shortCmd(x))
-		}
-		r.What = strings.Join(w, "; ")
+		Label: levelLabel[heaviest(x)], Approval: approve.Sanitize(c.Approval, 100), TTL: approve.Sanitize(c.TTL, 50)}
+	if c.Op == policy.ChangeOracle {
+		r.Secret = "(công cụ Oracle)"
 	}
-	r.What = approve.Sanitize(r.What, 500)
+	var what []string
+	var detail strings.Builder
+	for _, e := range x.Effects {
+		detail.WriteString(e.Label)
+		if e.Text != "" {
+			detail.WriteString(": " + e.Text)
+		}
+		detail.WriteByte('\n')
+		if e.Path != "" {
+			detail.WriteString("    đường dẫn: " + approve.Sanitize(e.Path, 500) + "\n")
+		} else if e.Prog != "" {
+			detail.WriteString("    chương trình: " + approve.Sanitize(e.Prog, 500) + "\n")
+		}
+		if e.Args != "" {
+			detail.WriteString("    " + approve.Sanitize(e.Args, 1000) + "\n")
+		}
+		if e.Level == policy.LevelInfo {
+			continue
+		}
+		w := e.Label
+		if e.Prog != "" {
+			w += ": " + e.Prog
+			if e.Where != "" {
+				w += " (" + e.Where + ")"
+			}
+		}
+		what = append(what, w)
+	}
+	r.What = approve.Sanitize(strings.Join(what, "; "), 500)
+	r.Detail = detail.String() + "\n" + sanitizeLines(c.Text(), 2000)
 	return r
+}
+
+// parsePeer splits a peer string ("pid=N exe=PATH cha=a.exe(1)<b.exe(2)", linux adds "uid=N").
+func parsePeer(peer string) (pid, exe, chain string, ok bool) {
+	rest, ok := strings.CutPrefix(peer, "pid=")
+	if !ok {
+		return "", "", "", false
+	}
+	pid, rest, _ = strings.Cut(rest, " ")
+	rest, chain, _ = strings.Cut(rest, " cha=")
+	if strings.HasPrefix(rest, "uid=") { // linux: "uid=N exe=PATH"
+		_, rest, _ = strings.Cut(rest, " ")
+	}
+	exe, ok = strings.CutPrefix(rest, "exe=")
+	return pid, exe, chain, ok && exe != ""
 }
 
 // peerParts turns a peer string ("pid=N exe=PATH cha=a.exe(1)<b.exe(2)") into the requester
 // ("kg.exe (pid N)") and its ancestors ("a.exe ← b.exe").
 func peerParts(peer string) (who, chain string) {
-	rest, ok := strings.CutPrefix(peer, "pid=")
+	pid, exe, cha, ok := parsePeer(peer)
 	if !ok {
 		return peer, ""
 	}
-	pid, rest, _ := strings.Cut(rest, " ")
-	rest, cha, _ := strings.Cut(rest, " cha=")
-	if strings.HasPrefix(rest, "uid=") { // linux: "uid=N exe=PATH"
-		_, rest, _ = strings.Cut(rest, " ")
-	}
-	exe, ok := strings.CutPrefix(rest, "exe=")
-	if !ok || exe == "" {
-		return peer, ""
-	}
 	who = path.Base(strings.ReplaceAll(exe, `\`, "/")) + " (pid " + pid + ")"
-	if cha != "" {
-		chain = strings.ReplaceAll(cha, "<", " ← ")
-	}
-	return who, chain
+	return who, strings.ReplaceAll(cha, "<", " ← ")
 }

@@ -124,6 +124,30 @@
       "line": "{\"v\":1,\"from\":\"dev_abcdefghij\",\"to\":\"dev_approver22\",\"id\":\"ISIjJCUmJygpKissLS4vMA\",\"time\":\"2026-11-11T08:00:00.000Z\",\"eph\":\"PnPOFignoy/5I3j89PNkZNjPCoETY4aQp3Xytpmr1m4=\",\"nonce\":\"UVJTVFVWV1hZWltc\",\"ct\":\"Eiq0YVl+oThPMlftALy7EScX333POt0zxjcOM5MeKs/JMFiwnS2YBG5OlQGCTILYfQ==\",\"sig\":\"AQP7zFyIVKdZRA00yErcjaZErVD29okBLUw+0J+R1GOrlI2Z3RPnyMN7L68Sd7q0Q7TD7V1WNf2QXQwSH0CJDg==\"}"
     }
   },
+  "pending_digest_v2": {
+    "pending": {
+      "rid": "AAECAwQFBgcICQoLDA0ODw",
+      "op": "policy",
+      "secrets": [
+        "mantis/mantis-api-token",
+        "db/test/pass"
+      ],
+      "command": "kg policy apply (policy.yaml v3)",
+      "detail": "+ allow: python mantis_api.py\n- allow: old\nCẢNH BÁO: grant mới",
+      "bind": "sha256:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "agent": "claude",
+      "peer": "pid 4242 (node.exe)",
+      "prod": true,
+      "created": 1762848000,
+      "exp": 1762849800,
+      "choices": [
+        "deny",
+        "allow"
+      ],
+      "card": "{\"v\":1,\"title\":\"Xin dùng một secret để chạy chương trình\",\"who\":\"demo-agent\",\"items\":[{\"noun\":\"API key\",\"name\":\"demo/api-key\",\"env\":\"PROD\",\"prod\":true,\"lines\":[]}],\"more\":[],\"allow\":[\"Lệnh chạy ngay.\"],\"session\":\"\",\"deny\":\"Lệnh không chạy.\",\"claim\":{\"agent\":\"\",\"dir\":\"dự án demo-app\",\"reason\":\"Kiểm tra \u003cbáo cáo\u003e \u0026 đối soát\",\"reason_len\":0},\"tech\":[]}"
+    },
+    "digest": "sha256:956faf4a65658fec22604a8d56d536312889ee2146f0c84571d958ba8ac05542"
+  },
   "pending_digest": {
     "pending": {
       "rid": "AAECAwQFBgcICQoLDA0ODw",

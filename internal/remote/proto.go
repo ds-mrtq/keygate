@@ -25,17 +25,41 @@ type Pending struct {
 	Created int64    `json:"created"` // unix seconds
 	Exp     int64    `json:"exp"`
 	Choices []string `json:"choices"` // ordered subset of deny|allow|session
+	// Card is approve.Card as JSON text: the readable form shown first. It travels as a string so the
+	// decision binds the exact bytes the phone parsed and displayed. "" from brokers before cards.
+	Card string `json:"card,omitempty"`
 }
 
-// Digest binds a decision to exactly the fields the approver saw:
-// "sha256:" + hex(sha256(LabelApprovalReq + lp(rid)+lp(op)+u64(len(secrets))+lp(s_i)…+lp(command)+lp(detail)+lp(bind)+u64(exp))).
+// Digest binds a decision to everything the approver saw, card included:
+// "sha256:" + hex(sha256(LabelApprovalReq2 + <the fields of DigestV1> + lp(agent)+lp(peer)+u64(prod)+lp(card))).
+// A request without a card keeps the DigestV1 form.
 func (p Pending) Digest() string {
-	e := kcrypto.NewEnc(kcrypto.LabelApprovalReq).LPS(p.RID).LPS(p.Op).U64(uint64(len(p.Secrets)))
+	if p.Card == "" {
+		return p.DigestV1()
+	}
+	e := p.enc(kcrypto.LabelApprovalReq2).LPS(p.Agent).LPS(p.Peer)
+	prod := uint64(0)
+	if p.Prod {
+		prod = 1
+	}
+	return digestOf(e.U64(prod).LPS(p.Card).Bytes())
+}
+
+// DigestV1 is what a phone app from before cards computes: it showed op, secrets, command and
+// detail, and that is what its decision covers. Form:
+// "sha256:" + hex(sha256(LabelApprovalReq + lp(rid)+lp(op)+u64(len(secrets))+lp(s_i)…+lp(command)+lp(detail)+lp(bind)+u64(exp))).
+func (p Pending) DigestV1() string { return digestOf(p.enc(kcrypto.LabelApprovalReq).Bytes()) }
+
+func (p Pending) enc(label string) *kcrypto.Enc {
+	e := kcrypto.NewEnc(label).LPS(p.RID).LPS(p.Op).U64(uint64(len(p.Secrets)))
 	for _, s := range p.Secrets {
 		e.LPS(s)
 	}
-	e.LPS(p.Command).LPS(p.Detail).LPS(p.Bind).U64(uint64(p.Exp))
-	sum := sha256.Sum256(e.Bytes())
+	return e.LPS(p.Command).LPS(p.Detail).LPS(p.Bind).U64(uint64(p.Exp))
+}
+
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 

@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"keygate/internal/approve"
 	"keygate/internal/broker/wire"
@@ -35,6 +37,10 @@ type approvalReq struct {
 	localOnly bool   // never offered to the phone
 	session   bool   // the phone may answer "allow and open a work session"
 	startup   bool   // the start-up unlock, right after the device key was loaded
+
+	card     *approve.Card // what the human reads; the caller sets Title/Items/More/Allow/Deny
+	remember string        // grant: how long the permission is kept, for the short prompt
+	ver      uint64        // policy: the version an approval creates
 }
 
 // approvalRes is the outcome: choice is allow|session, by is "hello" | "paste:<dev>" | "remote:<dev>".
@@ -135,24 +141,90 @@ func (rq approvalReq) key() string {
 	return hex.EncodeToString(h[:])
 }
 
-// prompt is the text of the local (Windows Hello) prompt.
+// prompt is the text of the local (Windows Hello) prompt: what is asked, then as much context as
+// still fits whole, the agent's reason last so it never pushes anything else out.
 func (rq approvalReq) prompt() string {
-	cmd := rq.command
-	if rq.peer != "" && rq.op != "grant" {
-		cmd += ", yêu cầu từ " + rq.peer
-	}
+	out := "KeyGate: " + rq.command
 	if len(rq.secrets) > 0 {
-		return "KeyGate: cho phép dùng secret " + strings.Join(rq.secrets, ", ") + " cho lệnh: " + cmd
+		out = "KeyGate: cho phép dùng secret " + strings.Join(rq.secrets, ", ") + " cho lệnh: " + rq.command
 	}
-	return "KeyGate: " + cmd
+	c := rq.card
+	if c == nil {
+		return out
+	}
+	if rq.op != "grant" && rq.peer != "" {
+		out += ". Người xin: " + c.Who
+	}
+	var parts []string
+	switch rq.op {
+	case "policy":
+		parts = riskiestChanges(c)
+	case "grant":
+		if rq.remember != "" {
+			parts = append(parts, ". Nhớ "+rq.remember)
+		}
+		parts = append(parts, ". Người xin: "+c.Who)
+	}
+	room := approve.MaxPrompt - utf8.RuneCountInString(out)
+	add := func(p string) bool {
+		n := utf8.RuneCountInString(p)
+		if n > room {
+			return false
+		}
+		out, room = out+p, room-n
+		return true
+	}
+	for _, p := range parts {
+		add(p)
+	}
+	const pre, post = ". Agent nói: “", "”"
+	switch reason := c.Claim.Reason; {
+	case reason == "":
+		add(". Agent không nêu lý do")
+	case !add(pre+reason+post) && room >= 40:
+		cut := []rune(reason)
+		add(pre + string(cut[:room-utf8.RuneCountInString(pre+post)-1]) + "…" + post)
+	}
+	return out
 }
 
-// reviewText is the long text of the local Review dialog: who asks, then the detail.
+// riskiestChanges names the most serious effects of a policy card, one prompt piece each.
+func riskiestChanges(c *approve.Card) []string {
+	worst := policy.LevelInfo
+	for _, it := range c.Items {
+		for _, l := range it.Lines {
+			if lv := policy.Level(l.Level); lv.Worse(worst) {
+				worst = lv
+			}
+		}
+	}
+	var out []string
+	for _, it := range c.Items {
+		for _, l := range it.Lines {
+			if policy.Level(l.Level) != worst || worst == policy.LevelInfo {
+				continue
+			}
+			p := ". " + l.Label
+			if l.Prog != "" {
+				p += ": " + l.Prog
+			}
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// reviewText is the long text of the local Review dialog: the card, then the technical details.
 func (rq approvalReq) reviewText() string {
 	who, chain := rq.requester()
 	s := "Ai yêu cầu: " + who
 	if chain != "" {
 		s += ", chạy từ " + chain
+	}
+	if rq.card != nil {
+		s = rq.card.PlainText() + "\n--- Chi tiết kỹ thuật ---\n" + s
 	}
 	return s + "\n" + rq.detail
 }
@@ -180,6 +252,14 @@ func (b *Broker) review(ctx context.Context, rq approvalReq) error {
 		doc := *rq.doc
 		doc.Requester, doc.Chain = rq.requester()
 		doc.Text = rq.reviewText()
+		if c := rq.card; c != nil {
+			doc.Requester, doc.Action = c.Who, "hỏi: "+c.AskText()
+			if rq.ver > 0 {
+				doc.Action += fmt.Sprintf(" (policy v%d)", rq.ver)
+			}
+			doc.Note = c.Note()
+			doc.Claim = c.Claim.PlainText()
+		}
 		return dr.ReviewDoc(ctx, title, doc)
 	}
 	return b.cfg.Prompt.Review(ctx, title, rq.reviewText())
@@ -193,6 +273,7 @@ func (b *Broker) review(ctx context.Context, rq approvalReq) error {
 // s may be nil only for the unlock request. A successful approval counts as human activity.
 func (b *Broker) humanApprove(ctx context.Context, s *session, rq approvalReq) (approvalRes, error) {
 	rq.sanitize()
+	finishCard(ctx, &rq)
 	key := rq.key()
 	if res, ok := b.takePreapproved(key); ok {
 		b.touch()
@@ -313,7 +394,11 @@ func (b *Broker) approveRemote(ctx context.Context, s *session, rq approvalReq, 
 	for {
 		if !noted && b.isPublished(pr) {
 			noted = true
-			note(ctx, fmt.Sprintf("đang chờ duyệt trên điện thoại (KeyGate, yêu cầu %s)", shortRID(pr.p.RID)))
+			msg := fmt.Sprintf("đang chờ duyệt trên điện thoại (KeyGate, yêu cầu %s)", shortRID(pr.p.RID))
+			if pr.rq.card.Claim.Reason == "" {
+				msg += "; chưa có --reason nên người duyệt không thấy lý do"
+			}
+			note(ctx, msg)
 		}
 		select {
 		case lr := <-localCh:
@@ -410,7 +495,7 @@ func (b *Broker) joinPending(rq approvalReq, key string) (*pendingReq, error) {
 	pr := &pendingReq{key: key, rq: rq, waiters: 1, done: make(chan struct{}), p: remote.Pending{
 		RID: remote.NewID(), Op: rq.op, Secrets: append([]string{}, rq.secrets...), Command: rq.command, Detail: rq.detail,
 		Bind: rq.bind, Agent: rq.agent, Peer: rq.peer, Prod: rq.prod, Created: now.Unix(),
-		Exp: now.Add(b.cfg.PendingTTL).Unix(), Choices: choices,
+		Exp: now.Add(b.cfg.PendingTTL).Unix(), Choices: choices, Card: cardJSON(rq.card),
 	}}
 	b.pending[key] = pr
 	return pr, nil
@@ -497,7 +582,8 @@ func (b *Broker) abandonPending(ctx context.Context, pr *pendingReq) (approvalRe
 }
 
 // decide applies a decision to the open request rid. A remote decision (local false) must carry the
-// request's exact digest; local is the tray's own Hello-approved path. ok is false when the decision is
+// request's exact digest (DigestV1 is accepted too: a phone app from before cards computes that one
+// over everything it showed); local is the tray's own Hello-approved path. ok is false when the decision is
 // not acceptable (unknown rid, closed, digest or choice mismatch).
 func (b *Broker) decide(rid, digest, choice, by string, local bool) (pr *pendingReq, ok bool) {
 	now := b.cfg.Now()
@@ -509,7 +595,7 @@ func (b *Broker) decide(rid, digest, choice, by string, local bool) (pr *pending
 			break
 		}
 	}
-	if pr == nil || pr.closed || !pr.published || (!local && digest != pr.p.Digest()) {
+	if pr == nil || pr.closed || !pr.published || (!local && digest != pr.p.Digest() && digest != pr.p.DigestV1()) {
 		b.rmu.Unlock()
 		return nil, false
 	}
@@ -583,7 +669,8 @@ func (b *Broker) ApprovePendingLocal(ctx context.Context) error {
 	sort.Slice(list, func(i, j int) bool { return list[i].p.Created < list[j].p.Created })
 	for _, pr := range list {
 		p := pr.p
-		text := fmt.Sprintf("Loại: %s\r\nSecret: %s\r\nLệnh: %s\r\nTừ: %s %s\r\n", p.Op, strings.Join(p.Secrets, ", "), p.Command, p.Agent, p.Peer)
+		text := strings.ReplaceAll(pr.rq.card.PlainText(), "\n", "\r\n") + "\r\n--- Chi tiết kỹ thuật ---\r\n" +
+			fmt.Sprintf("Loại: %s\r\nLệnh: %s\r\nTừ: %s %s\r\n", p.Op, p.Command, p.Agent, p.Peer)
 		if p.Detail != "" {
 			text += "\r\n" + p.Detail
 		}

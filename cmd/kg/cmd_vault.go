@@ -753,6 +753,7 @@ func (a *app) cmdConflicts(args []string) error {
 func (a *app) cmdResolveConflict(args []string) error {
 	fs := newFS("resolve-conflict", a.errw)
 	keep := fs.String("keep", "", "mã băm bản ghi hoặc ID thiết bị cần giữ")
+	reason := reasonFlag(fs)
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -761,7 +762,7 @@ func (a *app) cmdResolveConflict(args []string) error {
 		return errors.New("dùng: kg resolve-conflict <tên> --keep <dev|hash>")
 	}
 	ctx := context.Background()
-	err = a.client().ResolveConflict(ctx, wire.ResolveConflictArgs{Name: pos[0], Keep: *keep})
+	err = a.clientWhy(*reason).ResolveConflict(ctx, wire.ResolveConflictArgs{Name: pos[0], Keep: *keep})
 	if errors.Is(err, brokerclient.ErrNoBroker) {
 		st, oerr := a.openStore()
 		if oerr != nil {

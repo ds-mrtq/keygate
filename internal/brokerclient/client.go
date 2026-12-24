@@ -31,6 +31,9 @@ type Client struct {
 	Sock string
 	// Note receives progress notes from the broker (e.g. "đang chờ duyệt trên điện thoại"); nil drops them.
 	Note func(msg string)
+	// Caller goes with every request; an empty Dir is filled with the working directory and a reason
+	// in the context (api.WithReason) wins over Caller.Reason.
+	Caller wire.Caller
 }
 
 // New returns a client for the socket path.
@@ -63,7 +66,14 @@ func (c *Client) call(ctx context.Context, cmd string, args any, onOut func(stre
 		case <-stop:
 		}
 	}()
-	req := wire.Request{Cmd: cmd}
+	caller := c.Caller
+	if reason := api.ReasonFrom(ctx); reason != "" {
+		caller.Reason = reason
+	}
+	if caller.Dir == "" {
+		caller.Dir, _ = os.Getwd()
+	}
+	req := wire.Request{Cmd: cmd, Caller: &caller}
 	if args != nil {
 		if req.Args, err = json.Marshal(args); err != nil {
 			return nil, err

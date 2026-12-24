@@ -274,6 +274,7 @@ func (b *Broker) RevokeDeviceFromUI(ctx context.Context, dev, reason string, own
 		return 0, fmt.Errorf("%s không phải thiết bị đang hoạt động của vault", dev)
 	}
 	if _, err := b.humanApprove(ctx, s, approvalReq{op: "device-revoke", localOnly: true, peer: "khay hệ thống", mode: policy.ApprovalUserPresence,
+		card:    deviceRevokeCard(dev, d.Label, d.Role != members.RoleApprover),
 		command: fmt.Sprintf("THU HỒI thiết bị %s (%s)", dev, d.Label)}); err != nil {
 		b.audBest(s, audit.Entry{Event: audit.EvDeny, Argv: []string{dev}, Approval: "device-revoke-refused", Peer: "khay hệ thống"})
 		return 0, refused(err, "thu hồi thiết bị")

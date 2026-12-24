@@ -504,6 +504,31 @@ func TestRemoteUnlockWithSession(t *testing.T) {
 	}
 }
 
+// `kg session start` queued behind another caller's plain unlock: that approval said nothing about a
+// work session, so opening one needs its own.
+func TestSessionStartNeedsItsOwnApproval(t *testing.T) {
+	r := newRemoteFix(t, rcfg{})
+	r.b.Lock()
+	r.locked.Store(true)
+	listed, started := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := brokerclient.New(SockPath(r.home)).List(context.Background()); listed <- err }()
+	unlock := r.waitPending()
+	go func() { started <- r.b.StartSession(context.Background(), "test") }()
+	time.Sleep(100 * time.Millisecond) // let it queue behind the unlock
+	r.send(decision(unlock, "allow"))
+	if err := <-listed; err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	v := r.waitView("session request", func(v remote.View) bool { return len(v.Pending) == 1 && v.Pending[0].Op == "session" })
+	if r.b.SessionOpen() {
+		t.Fatal("the session opened on an approval that only unlocks")
+	}
+	r.send(decision(v.Pending[0], "deny"))
+	if err := <-started; err == nil || r.b.SessionOpen() {
+		t.Fatalf("denied session: err=%v open=%v", err, r.b.SessionOpen())
+	}
+}
+
 // (7b) nobody waits for the unlock any more: the phone decision itself unlocks and opens the session.
 func TestRemoteUnlockDecisionAfterCallerLeft(t *testing.T) {
 	r := newRemoteFix(t, rcfg{mod: func(c *Config) { c.ApprovalWait = 300 * time.Millisecond }})
@@ -1033,5 +1058,60 @@ func TestRemoteRolledBackMembersNotTrusted(t *testing.T) {
 	r.restart()
 	if r.b.remoteReady() {
 		t.Fatal("a rolled-back members.kgl must not restore the revoked approver")
+	}
+}
+
+// A phone app from before cards binds DigestV1; anything else than the two exact digests is dropped.
+func TestRemoteDigestVersions(t *testing.T) {
+	r := newRemoteFix(t, rcfg{})
+	req := helperRun(t, r.fixture, "")
+	r.locked.Store(true)
+	ch, _ := r.runAsync(req)
+	p := r.waitPending()
+	if p.Card == "" || p.Digest() == p.DigestV1() {
+		t.Fatalf("no card bound: %+v", p)
+	}
+	other := p
+	other.RID = remote.NewID()
+	tampered := p
+	tampered.Card = p.Card[:len(p.Card)-2] + " }"
+	for _, digest := range []string{other.DigestV1(), tampered.Digest()} {
+		d := decision(p, "allow")
+		d.Digest = digest
+		r.send(d)
+	}
+	r.stillBlocked(ch, 300*time.Millisecond)
+	d := decision(p, "allow")
+	d.Digest = p.DigestV1()
+	r.send(d)
+	if o := r.await(ch); o.err != nil {
+		t.Fatal(o.err)
+	}
+}
+
+// A decision that arrives after the policy changed the lifetime belongs to other terms.
+func TestRemoteLateGrantAfterTTLChange(t *testing.T) {
+	r := newRemoteFix(t, rcfg{mod: func(c *Config) { c.ApprovalWait = 800 * time.Millisecond }})
+	req := helperRun(t, r.fixture, "    ttl: 1h\n")
+	r.locked.Store(true)
+	ch, _ := r.runAsync(req)
+	old := r.waitPending()
+	if o := r.await(ch); code(o.err) != wire.CodePending {
+		t.Fatalf("want pending, got %+v", o)
+	}
+	text, err := os.ReadFile(filepath.Join(r.home, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.policy(strings.Replace(string(text), "ttl: 1h", "ttl: 2h", 1), true)
+	r.send(decision(old, "allow"))
+	r.waitView("old request closed", func(v remote.View) bool { return len(v.Pending) == 0 })
+	ch, _ = r.runAsync(req)
+	p := r.waitPending()
+	if p.Bind == old.Bind || p.RID == old.RID {
+		t.Fatalf("the new terms reused the old request: %s %s", old.Bind, p.Bind)
+	}
+	if o := r.await(ch); code(o.err) != wire.CodePending {
+		t.Fatalf("an old decision ran the new terms: %+v", o)
 	}
 }

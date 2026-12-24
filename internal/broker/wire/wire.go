@@ -53,6 +53,16 @@ const (
 type Request struct {
 	Cmd  string          `json:"cmd"`
 	Args json.RawMessage `json:"args,omitempty"`
+	// Caller is what the client says about itself. The broker cannot check it; it only shows it,
+	// labelled as such, to the human asked to approve.
+	Caller *Caller `json:"caller,omitempty"`
+}
+
+// Caller describes who sent a request, in the caller's own words.
+type Caller struct {
+	Agent  string `json:"agent,omitempty"`  // KG_AGENT / --agent
+	Dir    string `json:"dir,omitempty"`    // directory the client was started in
+	Reason string `json:"reason,omitempty"` // --reason: why the agent wants this
 }
 
 // Frame types.

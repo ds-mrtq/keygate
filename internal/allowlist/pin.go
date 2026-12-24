@@ -5,11 +5,16 @@ import (
 	"strings"
 )
 
+// RunsScript reports whether cmd is an interpreter or shell, i.e. the script is what matters.
+func RunsScript(cmd string) bool {
+	base := BaseName(cmd)
+	return isInterpreter(base) || isPinnable(base)
+}
+
 // UnpinnedScript reports an interpreter or pinnable-shell entry whose first argument is a path:
 // pattern without a `sha256:` pin: whoever can edit that file runs arbitrary code with the secret.
 func (e Entry) UnpinnedScript() bool {
-	base := BaseName(e.Cmd)
-	if !isInterpreter(base) && !isPinnable(base) {
+	if !RunsScript(e.Cmd) {
 		return false
 	}
 	if len(e.Args) == 0 || !strings.HasPrefix(strings.TrimPrefix(e.Args[0], "@"), "path:") {

@@ -305,6 +305,8 @@ $pic.Image = [System.Drawing.SystemIcons]::Shield.ToBitmap()
 $pic.SetBounds(12, 12, 32, 32)
 $who = Lbl ($d.requester + ' ' + $d.action) 54 8 894 24
 $who.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$who.UseMnemonic = $false # it quotes names
+$who.AutoEllipsis = $true
 $ct = 'Chạy từ: ' + $d.chain
 if (-not $d.chain) { $ct = 'Chạy từ: không rõ tiến trình cha' }
 if ($mode -eq 'view') { $ct = 'File: ' + $d.chain }
@@ -312,8 +314,24 @@ $ch = Lbl $ct 54 34 894 18
 $ch.ForeColor = C '#444444'
 $note = Lbl $d.note 54 54 894 32
 $note.ForeColor = C '#666666'
+# Approval mode: room for the two-line note, and the agent's own words below it in italics.
+$shift = 0
+$extra = @()
+if ($mode -ne 'view') {
+  $shift = 16
+  $note.Height = 48
+  if ($d.claim) {
+    $cl = Lbl $d.claim 54 104 894 36
+    $cl.UseMnemonic = $false
+    $cl.AutoEllipsis = $true
+    $cl.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Italic)
+    $extra += $cl
+    $shift = 52
+  }
+  $f.ClientSize = New-Object System.Drawing.Size(960, (620 + $shift))
+}
 $fl = New-Object System.Windows.Forms.FlowLayoutPanel
-$fl.SetBounds(12, 92, 936, 30)
+$fl.SetBounds(12, (92 + $shift), 936, 30)
 $fl.WrapContents = $false
 Badges $fl $d.badges
 $il = NewIcons
@@ -329,11 +347,11 @@ $lv.FullRowSelect = $true
 $lv.MultiSelect = $false
 $lv.HideSelection = $false
 $lv.SmallImageList = $il
-$lv.SetBounds(12, 130, 936, 300)
+$lv.SetBounds(12, (130 + $shift), 936, 300)
 if ($mode -eq 'view') {
   foreach ($c in @(@('Mục', 90), @('Secret', 265), @('Loại', 50), @('Lệnh được nhận secret / nội dung', 205), @('Duyệt', 105), @('Hết hạn', 70), @('Áp dụng lúc', 125))) { [void]$lv.Columns.Add($c[0], $c[1]) }
 } else {
-  foreach ($c in @(@('Thay đổi', 100), @('Secret', 310), @('Loại', 60), @('Lệnh được nhận secret / nội dung', 240), @('Duyệt', 150), @('Hết hạn', 72))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+  foreach ($c in @(@('Thay đổi', 100), @('Secret', 230), @('Loại', 60), @('Lệnh được nhận secret / nội dung', 320), @('Duyệt', 150), @('Hết hạn', 72))) { [void]$lv.Columns.Add($c[0], $c[1]) }
 }
 $groups = @{}
 $glabels = @(@('change', 'Thay đổi'), @('warn', 'Cảnh báo'))
@@ -366,20 +384,20 @@ $dt.WordWrap = $true
 $dt.ScrollBars = 'Vertical'
 $dt.Font = New-Object System.Drawing.Font('Consolas', 9.5)
 $dt.BackColor = [System.Drawing.Color]::White
-$dt.SetBounds(12, 438, 936, 124)
+$dt.SetBounds(12, (438 + $shift), 936, 124)
 $lv.Add_SelectedIndexChanged({ if ($lv.SelectedItems.Count -eq 1) { $dt.Text = $lv.SelectedItems[0].Tag } })
 if ($lv.Items.Count -gt 0) { $lv.Items[0].Selected = $true }
 Sortable $lv
-$full = Btn 'Xem toàn văn' 12 578 140
+$full = Btn 'Xem toàn văn' 12 (578 + $shift) 140
 $full.Add_Click({
   if ($lv.Visible) {
     $lv.Visible = $false
-    $dt.SetBounds(12, 130, 936, 432)
+    $dt.SetBounds(12, (130 + $shift), 936, 432)
     $dt.Text = $d.text
     $full.Text = 'Xem bảng'
   } else {
     $lv.Visible = $true
-    $dt.SetBounds(12, 438, 936, 124)
+    $dt.SetBounds(12, (438 + $shift), 936, 124)
     $dt.Text = ''
     if ($lv.SelectedItems.Count -eq 1) { $dt.Text = $lv.SelectedItems[0].Tag }
     $full.Text = 'Xem toàn văn'
@@ -397,13 +415,13 @@ if ($mode -eq 'view') {
   $f.Add_Shown({ $this.TopMost = $false })
   $f.Controls.AddRange(@($pic, $who, $ch, $note, $fl, $lv, $dt, $full, $refresh, $open, $close))
 } else {
-  $ok = Btn 'Tiếp tục (Windows Hello)' 598 578 210
-  $cancel = Btn 'Hủy' 816 578 132
+  $ok = Btn 'Tiếp tục (Windows Hello)' 598 (578 + $shift) 210
+  $cancel = Btn 'Hủy' 816 (578 + $shift) 132
   $ok.DialogResult = 'OK'
   $cancel.DialogResult = 'Cancel'
   $f.AcceptButton = $ok
   $f.CancelButton = $cancel
-  $f.Controls.AddRange(@($pic, $who, $ch, $note, $fl, $lv, $dt, $full, $ok, $cancel))
+  $f.Controls.AddRange(@($pic, $who, $ch, $note, $fl, $lv, $dt, $full, $ok, $cancel) + $extra)
 }
 $f.Add_Shown({ $lv.Focus() | Out-Null })
 if ($f.ShowDialog() -ne 'OK') { exit 1 }

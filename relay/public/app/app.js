@@ -2,6 +2,7 @@
 // textContent / createElement (never HTML strings). Layout mirrors prototype giao diện (không kèm repo).
 import * as P from "./proto.js";
 import * as DB from "./store.js";
+import { bannerText, isProdName, layout, legacyCard, parseCard, spellMarks } from "./card.js";
 
 const root = document.getElementById("root");
 const POLL_MS = 3000;
@@ -53,10 +54,6 @@ const ddmmhhmm = (ms) => {
   const d = new Date(ms);
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${hhmm(ms)}`;
 };
-function ago(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  return s < 100 ? `${s} giây trước` : `${Math.floor(s / 60)} phút trước`;
-}
 function lastUsed(unix) {
   if (!unix) return "chưa dùng";
   const now = Date.now(), t = unix * 1000, d = (now - t) / 1000;
@@ -379,8 +376,9 @@ let clockErr = false;
 let revoked = false;
 const views = new Map(); // from -> {ver, view}
 const have = new Map(); // from -> last ver seen (this run only)
-const decided = new Map(); // "from/rid" -> result text
-const cards = new Map(); // "from/rid" -> {node, p, from, meta}
+const decided = new Set(); // "from/rid" already answered here
+const later = new Set(); // "from/rid" put off with "Để sau"
+const cards = new Map(); // "from/rid" -> what buildCard returns
 const waiters = new Map(); // cid -> resolve(result)
 let viewsChanged = false;
 let sel = null;
@@ -550,32 +548,6 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------- main: view ----------
 
-const OP_TITLE = {
-  grant: "Dùng secret",
-  unlock: "Mở khóa vault",
-  session: "Mở phiên làm việc",
-  "set-file": "Đọc giá trị từ file",
-  import: "Nhập secret từ file",
-  compare: "So sánh file với vault",
-  delete: "Xóa secret",
-  "resolve-conflict": "Chọn bản giữ khi xung đột",
-};
-const OP_ICON = { grant: "key", unlock: "unlock", session: "bolt", "set-file": "doc", import: "doc", compare: "doc", delete: "trash", "resolve-conflict": "alert", policy: "doc" };
-function opTitle(p) {
-  if (p.op === "policy") {
-    const m = /v(\d+)/.exec(p.command);
-    return m ? `Áp dụng policy.yaml v${m[1]}` : "Áp dụng policy.yaml";
-  }
-  return OP_TITLE[p.op] ?? p.op;
-}
-const STATE_TXT = { locked: "Đã khóa", unlocked: "Đã mở, chưa có phiên", session: "Phiên làm việc đang mở" };
-const STATE_ICON = { locked: "lock", unlocked: "unlock", session: "bolt" };
-function stateSub(v, st) {
-  if (!v) return "Chờ laptop gửi trạng thái.";
-  if (st === "locked") return "Agent bị từ chối cho tới khi mở khóa.";
-  if (st === "session") return `Mở từ ${hhmm(v.session.start * 1000)} · agent tự dùng secret, không hỏi.`;
-  return "Grant đã nhớ chạy ngay; cặp secret–lệnh mới phải duyệt.";
-}
 
 function approvalLabel(a) {
   if (!a) return "";
@@ -594,8 +566,6 @@ function grantBy(g) {
   if (by === "session") return "phiên làm việc";
   return by || "không cần duyệt";
 }
-/** Same rule as policy.IsProd: a name segment "prod"/"prd", or env prod. */
-const isProdName = (n) => n.toLowerCase().split(/[^a-z0-9]+/).some((s) => s === "prod" || s === "prd");
 const envOf = (s) => (s.prod ? "prod" : s.env);
 const ENV_TONE = { prod: "bad", test: "warn" };
 /** "hôm nay 10:33" style stamp: time only for today, date + time otherwise. */
@@ -618,11 +588,11 @@ const ICONS = {
   unlink: ["M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1", "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1", "M4 4l16 16"],
   log: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M12 7v5l3 2"],
   lock: ["M5 11h14v10H5z", "M8 11V8a4 4 0 0 1 8 0v3"],
-  unlock: ["M5 11h14v10H5z", "M8 11V8a4 4 0 0 1 7.7-1.5"],
   bolt: ["M13 3L5 14h6l-1 7 8-11h-6z"],
   search: ["M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z", "M20 20l-4.2-4.2"],
   plus: ["M12 5v14", "M5 12h14"],
   back: ["M15 5l-7 7 7 7"],
+  right: ["M9.5 5.5 16 12l-6.5 6.5"],
   sort: ["M7 4v16", "M4 17l3 3 3-3", "M17 20V4", "M14 7l3-3 3 3"],
   env: ["M4 6l5 6-5 6", "M12 18h8"],
   file: ["M6 3h8l4 4v14H6z", "M14 3v4h4"],
@@ -641,24 +611,25 @@ const ICONS = {
   shield: ["M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"],
 };
 const KIND_ICON = { env: "env", file: "file", template: "template", "oracle-wallet": "wallet" };
-function icon(name, cls) {
+function svgIcon(paths, cls) {
   const NS = "http://www.w3.org/2000/svg";
   const s = document.createElementNS(NS, "svg");
   s.setAttribute("viewBox", "0 0 24 24");
   s.setAttribute("aria-hidden", "true");
-  s.setAttribute("class", cls ? `kg-ico ${cls}` : "kg-ico");
-  for (const d of ICONS[name] ?? ICONS.doc) {
+  s.setAttribute("class", cls);
+  for (const d of paths) {
     const p = document.createElementNS(NS, "path");
     p.setAttribute("d", d);
     s.append(p);
   }
   return s;
 }
+const icon = (name, cls) => svgIcon(ICONS[name] ?? ICONS.doc, cls ? `kg-ico ${cls}` : "kg-ico");
 const tone = (t) => (t ? ` t-${t}` : "");
 const tile = (name, t) => h("span", { class: "kg-tile" + tone(t) }, icon(name));
 const chip = (text, t, cls) => h("span", { class: "kg-chip" + tone(t) + (cls ? " " + cls : "") }, text);
-function emptyState(ico, t, title, sub) {
-  return h("div", { class: "kg-empty" }, h("span", { class: "kg-empty-ico" + tone(t) }, icon(ico)), h("b", null, title), sub);
+function emptyState(title, sub) {
+  return h("div", { class: "kg-empty" }, h("b", null, title), sub);
 }
 function section(label, n) {
   return h("div", { class: "kg-sec" }, h("span", null, label), n == null ? null : h("span", { class: "kg-sec-n" }, String(n)));
@@ -697,9 +668,7 @@ function buildShell() {
   ui = {
     machine: h("span", { class: "kg-machine-name" }),
     updated: h("span"),
-    dotText: h("div", { class: "kg-state" }),
-    stSub: h("div", { class: "kg-st-sub" }),
-    stIco: h("span", { class: "kg-st-ico" }),
+    state: h("div", { class: "kg-state" }),
     actions: h("div", { class: "kg-actions" }),
     main: h("div", { class: "kg-main" }),
     tabs: h("nav", { class: "kg-tabs", role: "tablist" }),
@@ -739,17 +708,16 @@ function buildShell() {
   ui.grantHead = h("div", { class: "kg-hrow" }, h("div", { class: "kg-title" }, "Grant", ui.grantCount), gs.node);
   ui.logSeg = segmented("Lọc nhật ký", [["all", "Tất cả"], ["run", "Chạy"], ["change", "Thay đổi"], ["deny", "Từ chối"]], "all", () => renderAll());
   ui.logHead = h("div", { class: "kg-hrow" }, h("div", { class: "kg-title" }, "Nhật ký"));
-  ui.app = h("div", { class: "kg-app", "data-state": "locked", "data-pending": "0" },
+  ui.app = h("div", { class: "kg-app", "data-state": "locked" },
     h("header", { class: "kg-head" },
-      h("div", { class: "kg-top" },
-        h("img", { class: "kg-logo", src: "icon.svg", alt: "" }),
-        h("b", { class: "kg-brand" }, "KeyGate"),
-        h("div", { class: "kg-machine" }, ui.machine, ui.updated)),
-      h("div", { class: "kg-hero" }, ui.stIco, h("div", { class: "kg-hero-txt" }, ui.dotText, ui.stSub)),
+      h("div", { class: "kg-head-txt" }, ui.state, h("div", { class: "kg-machine" }, ui.machine, ui.updated)),
       ui.actions),
     ui.main, ui.tabs);
+  buildScreen();
+  addEventListener("resize", updateBelow);
+  document.addEventListener("touchstart", () => {}, { passive: true }); // iOS Safari applies :active only on pages that listen for touches
   buildTabs();
-  mount(ui.app);
+  mount(ui.app, ui.screen);
   pushInit();
 }
 
@@ -799,10 +767,10 @@ function renderAll() {
   if (!ui) return;
   const v = current();
   const st = stateOf(v);
-  const open = livePending(v).filter((p) => !decided.has(`${sel}/${p.rid}`)).length;
+  const open = openRequests(v).length;
   const conflicts = v?.unlocked ? (v.secrets ?? []).filter((s) => s.conflict).length : 0;
   ui.app.dataset.state = st;
-  ui.app.dataset.pending = open ? "1" : "0";
+  ui.app.dataset.tab = tab;
   renderHead(v, st);
   for (const [k, { b, badge }] of ui.tabBtns) {
     b.setAttribute("aria-selected", String(tab === k));
@@ -816,12 +784,13 @@ function renderAll() {
   else if (revoked) msg = "Thiết bị này không còn là thiết bị duyệt của vault (đã bị thu hồi). Ghép lại nếu cần.";
   else if (clockErr) msg = "Đồng hồ điện thoại lệch quá 5 phút hoặc thiết bị đã bị thu hồi";
   else if (netErr) msg = "Mất kết nối tới máy chủ relay. Đang thử lại.";
-  else if (v && v.unlocked && v.policy_ok === false) msg = "policy.yaml trên laptop đã sửa mà chưa áp dụng: mọi grant bị từ chối tới khi chạy kg policy apply.";
+  renderScreen(v, st, msg);
+  if (!msg && v?.unlocked) msg = bannerText(v, livePending(v), tab === "duyet");
   ui.banner.textContent = msg;
   ui.banner.hidden = !msg;
 
   const pane = [ui.banner];
-  if (tab === "duyet") pane.push(...paneDuyet(v, st), ui.pushBtn);
+  if (tab === "duyet") pane.push(...paneDuyet(v, st, openRequests(v)), ui.pushBtn);
   else if (tab === "secret") pane.push(...paneSecret(v));
   else if (tab === "grant") pane.push(...paneGrant(v));
   else pane.push(...paneLog(v));
@@ -830,6 +799,9 @@ function renderAll() {
   const cur = ui.main.children;
   if (pane.length !== cur.length || pane.some((n, i) => n !== cur[i])) ui.main.replaceChildren(...pane);
 }
+
+const stateText = (v, st) => !v ? "Đang chờ laptop…" : st === "session" ? `Phiên mở từ ${stamp(v.session.start * 1000)}` : st === "unlocked" ? "Đã mở khóa" : "Đã khóa";
+const isStale = (v) => (Date.now() - v.time) / 1000 > STALE_S;
 
 function renderHead(v, st) {
   // machine label (select when several machines report)
@@ -849,24 +821,24 @@ function renderHead(v, st) {
   } else {
     ui.machine.replaceChildren(v ? v.label : "");
   }
-  ui.dotText.textContent = v ? STATE_TXT[st] : "Đang chờ laptop…";
-  ui.stSub.textContent = stateSub(v, st);
-  ui.stIco.replaceChildren(icon(STATE_ICON[st]));
+  ui.state.textContent = stateText(v, st);
   tickHead();
 
-  const btn = (text, cls, op, ico) => {
-    const b = h("button", { class: `kg-btn kg-btn-ico ${cls}`, type: "button" }, ico ? icon(ico) : null, text);
+  // A waiting request that opens the vault or a session makes the same button up here a duplicate.
+  const asked = openRequests(v).some((c) => c.p.op === "unlock" || c.p.op === "session");
+  const btn = (text, op) => {
+    const b = h("button", { class: "kg-hbtn", type: "button" }, text);
     b.disabled = ui.busy;
     b.addEventListener("click", () => command(op, text));
     return b;
   };
   const acts = [];
   if (v) {
-    if (st === "session") acts.push(btn("Kết thúc phiên", "wide", "session-end"), btn("Khóa", "danger", "lock", "lock"));
-    else if (st === "unlocked") acts.push(btn("Mở phiên làm việc", "primary wide", "session-start", "bolt"), btn("Khóa", "danger", "lock", "lock"));
-    else acts.push(btn("Mở khóa + mở phiên", "primary wide", "session-start", "unlock"));
+    if (st === "session") acts.push(btn("Kết thúc phiên", "session-end"), btn("Khóa", "lock"));
+    else if (st === "unlocked") acts.push(asked ? null : btn("Mở phiên", "session-start"), btn("Khóa", "lock"));
+    else if (!asked) acts.push(btn("Mở khóa và mở phiên", "session-start"));
   }
-  ui.actions.replaceChildren(...acts);
+  ui.actions.replaceChildren(...acts.filter(Boolean));
 }
 
 function tickHead() {
@@ -876,13 +848,12 @@ function tickHead() {
     ui.updated.textContent = "";
     return;
   }
-  const age = (Date.now() - v.time) / 1000;
-  if (age > STALE_S) {
+  if (isStale(v)) {
     ui.updated.className = "stale";
-    ui.updated.textContent = "Máy không phản hồi";
+    ui.updated.textContent = "không phản hồi";
   } else {
     ui.updated.className = "";
-    ui.updated.textContent = "cập nhật " + ago(age);
+    ui.updated.textContent = "";
   }
 }
 
@@ -893,8 +864,10 @@ async function command(op, text) {
   try {
     await sendCommand(sel, op, {});
   } catch (e) {
-    ui.banner.textContent = e.message;
-    ui.banner.hidden = false;
+    for (const el of [ui.banner, ui.alert]) {
+      el.textContent = e.message;
+      el.hidden = false;
+    }
   }
   setTimeout(() => {
     ui.busy = false;
@@ -904,132 +877,331 @@ async function command(op, text) {
 
 // ---- tab Duyệt ----
 
-function paneDuyet(v, st) {
-  const list = livePending(v);
+/** Requests still waiting for an answer from this phone, oldest first. */
+function openRequests(v) {
+  const list = livePending(v).sort((a, b) => a.created - b.created);
   const keep = new Set(list.map((p) => `${sel}/${p.rid}`));
-  for (const k of [...cards.keys()]) if (!keep.has(k)) cards.delete(k);
-  if (!v || list.length === 0) {
+  for (const k of [...cards.keys()]) if (!keep.has(k) && k !== closing) cards.delete(k);
+  for (const k of [...later]) if (!keep.has(k)) later.delete(k);
+  return list.map((p) => {
+    const key = `${sel}/${p.rid}`;
+    if (!cards.has(key)) cards.set(key, buildCard(sel, p));
+    return cards.get(key);
+  }).filter((c) => !decided.has(c.key));
+}
+
+function paneDuyet(v, st, open) {
+  if (!open.length) {
     const sub = !v ? "Laptop chưa gửi trạng thái. Kiểm tra KeyGate đang chạy trên laptop."
       : st === "session" ? "Agent đang tự dùng secret trong phiên. Khóa màn hình laptop không làm gián đoạn."
       : st === "locked" ? "Vault đang khóa. Agent sẽ hỏi ở đây khi cần mở."
       : "Chưa có phiên: cặp secret–lệnh mới sẽ hỏi ở đây một lần.";
-    return [emptyState("duyet", st === "session" ? "ok" : st === "unlocked" ? "acc" : "", "Không có yêu cầu chờ", sub)];
+    return [emptyState("Không có yêu cầu chờ", sub)];
   }
-  const out = [h("div", { class: "kg-hrow" }, h("div", { class: "kg-title" }, "Chờ duyệt", h("span", { class: "kg-title-n" }, String(list.length))))];
-  for (const p of list.sort((a, b) => a.created - b.created)) {
-    const key = `${sel}/${p.rid}`;
-    let c = cards.get(key);
-    if (!c) {
-      c = buildCard(sel, p);
-      cards.set(key, c);
-    }
-    out.push(c.node);
-  }
-  return out;
+  return [h("div", { class: "kg-hrow" }, h("div", { class: "kg-title" }, "Đang chờ duyệt")),
+    h("div", { class: "kg-group" }, open.map((c) => {
+      const b = h("button", { class: "kg-item kg-wait", type: "button" }, h("span", { class: "kg-item-main" }, askNodes(c.card.ask)), icon("right"));
+      b.addEventListener("click", () => {
+        later.clear();
+        shown = c.key;
+        renderAll();
+      });
+      return b;
+    }))];
 }
 
-function metaText(p) {
-  const now = Date.now() / 1000;
-  const left = Math.max(1, Math.ceil((p.exp - now) / 60));
-  return [p.agent, p.peer, ago(now - p.created), `hết hạn sau ${left} phút`].filter(Boolean).join(" · ");
+// ---- màn hình duyệt ----
+// Covers the tabs while a request waits. One request at a time, so there is exactly one pair of
+// buttons and no doubt what it answers.
+let shown = ""; // "from/rid" of the request on the screen
+let closing = ""; // answered, its confirmation still showing
+const ARM_MS = 700;
+const DONE_MS = 900;
+
+function buildScreen() {
+  const cap = (cls, onClick, ...kids) => {
+    const b = h("button", { class: `rq-cap ${cls}`, type: "button" }, h("span", null, ...kids));
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  ui.rqLater = cap("rq-bar-l", () => {
+    for (const c of openRequests(current())) later.add(c.key);
+    if (!adding) tab = "duyet"; // the list there leads back
+    renderAll();
+  }, "Để sau");
+  ui.rqLock = cap("rq-bar-r", () => command("lock"), rqIcon("lock"), "Khóa");
+  ui.rqTitle = h("b");
+  ui.rqState = h("span");
+  ui.alert = h("p", { class: "rq-alert", role: "alert", hidden: true });
+  ui.rqMain = h("main", { class: "rq-main" });
+  ui.rqDock = h("div");
+  ui.screen = h("div", { class: "rq", role: "dialog", "aria-modal": "true", "aria-label": "Yêu cầu chờ duyệt", hidden: true },
+    h("header", { class: "rq-bar" }, ui.rqLater, h("div", { class: "rq-bar-mid" }, ui.rqTitle, ui.rqState), ui.rqLock),
+    ui.alert, ui.rqMain, ui.rqDock);
+  ui.rqMain.addEventListener("scroll", updateBelow, { passive: true });
 }
-function ttlPct(p) {
-  const span = p.exp - p.created;
-  return span > 0 ? Math.max(0, Math.min(100, ((p.exp - Date.now() / 1000) / span) * 100)) : 0;
-}
-function tickCards() {
-  for (const c of cards.values()) {
-    if (!c.meta) continue;
-    c.meta.textContent = metaText(c.p);
-    c.bar.style.width = ttlPct(c.p).toFixed(1) + "%"; // CSSOM, not a style attribute: allowed by the CSP
+
+function renderScreen(v, st, alert) {
+  const open = openRequests(v).filter((c) => !later.has(c.key));
+  const held = cards.get(closing);
+  const cur = held ?? open.find((c) => c.key === shown) ?? open[0];
+  const wasOpen = !ui.screen.hidden;
+  ui.screen.hidden = !cur;
+  ui.app.inert = !!cur;
+  if (!cur) {
+    shown = "";
+    ui.rqMain.replaceChildren();
+    ui.rqDock.replaceChildren();
+    return;
   }
+  const n = open.indexOf(cur);
+  ui.rqTitle.textContent = v.label + (!held && open.length > 1 ? ` · ${n + 1}/${open.length}` : "");
+  ui.rqState.textContent = isStale(v) ? "không phản hồi" : stateText(v, st);
+  ui.rqState.className = isStale(v) ? "stale" : "";
+  ui.rqLock.hidden = st === "locked";
+  ui.rqLock.disabled = ui.busy;
+  ui.alert.textContent = alert;
+  ui.alert.hidden = !alert;
+  const next = held || open.length < 2 ? null : open[(n + 1) % open.length];
+  if (!held && cur.next !== next) {
+    cur.next = next;
+    cur.nextBox.replaceChildren(...(next ? [nextRow(next)] : []));
+  }
+  if (ui.rqMain.firstChild !== cur.node) {
+    if (!wasOpen) document.activeElement?.blur(); // the keyboard of a form underneath
+    shown = cur.key;
+    ui.rqMain.replaceChildren(cur.node, cur.claim, cur.nextBox);
+    ui.rqDock.replaceChildren(cur.dock);
+    ui.rqMain.scrollTop = 0;
+    arm(cur);
+    cur.node.focus({ preventScroll: true });
+  }
+  updateBelow();
+}
+
+function nextRow(c) {
+  const b = h("button", { class: "rq-next", type: "button" },
+    h("span", null, h("span", { class: "rq-next-cap" }, "Sau yêu cầu này"), h("span", { class: "rq-next-ask" }, askNodes(c.card.ask))), rqIcon("right"));
+  b.addEventListener("click", () => {
+    shown = c.key;
+    renderAll();
+  });
+  return b;
+}
+
+/** Buttons that have just appeared under a finger ignore taps for a moment: it was aimed at what stood there before. */
+function arm(c) {
+  for (const b of c.btns) b.disabled = true;
+  clearTimeout(c.armed);
+  c.armed = setTimeout(() => {
+    if (!c.sending) for (const b of c.btns) b.disabled = false;
+  }, ARM_MS);
+}
+
+const leftText = (p) => `hết hạn sau ${Math.max(1, Math.ceil((p.exp - Date.now() / 1000) / 60))} phút`;
+function tickCards() {
+  for (const c of cards.values()) c.left.textContent = leftText(c.p);
+  const v = current();
+  // An expired request leaves the screen, a silent laptop says so, without waiting for the next update.
+  const cur = cards.get(shown);
+  if (cur && cur.key !== closing && (cur.p.exp * 1000 <= Date.now() || (isStale(v) && ui.rqState.className === ""))) renderAll();
 }
 
 function diffNode(detail) {
-  const box = h("div", { class: "kg-diff", hidden: true });
+  const box = h("div", { class: "rq-diff" });
   for (const line of detail.split("\n")) {
-    let cls = "";
-    if (line.startsWith("!") || line.includes("CẢNH BÁO")) cls = "warn";
-    else if (line.startsWith("+")) cls = "add";
-    else if (line.startsWith("-")) cls = "del";
-    box.append(h("div", { class: cls || null }, line === "" ? "\u00a0" : line));
+    const warn = line.startsWith("!") || line.includes("CẢNH BÁO");
+    box.append(h("div", { class: warn ? "warn" : null }, line === "" ? "\u00a0" : spellMarks(line)));
   }
   return box;
 }
 
+// Everything quoted from the request goes through text nodes inside <bdi>, so it can neither become
+// markup nor reorder the words around it. It is set in the monospace face, KeyGate's words are not.
+const quoted = (text, cls) => h("bdi", { class: cls }, spellMarks(text));
+/** Quoted name or path that wraps after a slash rather than inside a word. */
+const pieces = (s, cls) => h("bdi", { class: cls ? `kg-q ${cls}` : "kg-q" }, spellMarks(s).split(/(?<=[\\/])/).map((t) => h("span", null, t)));
+const prodMark = () => h("span", { class: "kg-prod" }, "PROD");
+/** The question on one line of text. A name, its PROD mark and the punctuation after it wrap together. */
+const askNodes = (ask) => ask.flatMap((s, i) => {
+  const tail = (t) => /^[?,]/.exec(t ?? "")?.[0] ?? "";
+  if (s.quoted) return [h("span", { class: "kg-nb" }, pieces(s.text), s.prod ? prodMark() : null, ask[i + 1]?.quoted ? "" : tail(ask[i + 1]?.text))];
+  return [ask[i - 1]?.quoted ? s.text.slice(tail(s.text).length) : s.text, s.prod ? prodMark() : null];
+});
+
+const RQ_ICONS = {
+  right: ["M9.5 5.5 16 12l-6.5 6.5"],
+  down: ["M12 5v13.5M6 12.5l6 6 6-6"],
+  to: ["M4.5 12h14M13 6.5l5.5 5.5-5.5 5.5"],
+  lock: ["M8.1 10.5h7.8a2.6 2.6 0 0 1 2.6 2.6v4.8a2.6 2.6 0 0 1-2.6 2.6H8.1a2.6 2.6 0 0 1-2.6-2.6v-4.8a2.6 2.6 0 0 1 2.6-2.6z", "M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"],
+  unlock: ["M8.1 10.5h7.8a2.6 2.6 0 0 1 2.6 2.6v4.8a2.6 2.6 0 0 1-2.6 2.6H8.1a2.6 2.6 0 0 1-2.6-2.6v-4.8a2.6 2.6 0 0 1 2.6-2.6z", "M8.5 10.5V7.6a3.5 3.5 0 0 1 6.8-1.2"],
+  key: ["M8 11.8a4.2 4.2 0 1 0 0 8.4a4.2 4.2 0 1 0 0-8.4z", "M11 13 20.5 3.5M17.2 6.8l2.6 2.6M14.2 9.8l2.2 2.2"],
+  prog: ["M7 3h6.5L19 8.5V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M13.5 3v5.5H19", "M8.6 12.6l2.4 2.2-2.4 2.2M12.8 17h2.6"],
+  file: ["M7 3h6.5L19 8.5V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M13.5 3v5.5H19"],
+  other: ["M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17z", "M12 11v5.5M12 7.6v.1"],
+  clock: ["M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17z", "M12 7.5V12l3 2"],
+  term: ["M5 8l4.5 4L5 16M12.5 16.5H19"],
+  check: ["M5 12.5l4.5 4.5L19 7.5"],
+  dot: ["M12 9.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4z"],
+  leads: ["M6 5v6a3 3 0 0 0 3 3h9M14 9.5l4.5 4.5-4.5 4.5"],
+  warn: ["M12 2.7a2 2 0 0 1 1.75 1.03l8.2 14.6A2 2 0 0 1 20.2 21.3H3.8a2 2 0 0 1-1.75-2.97l8.2-14.6A2 2 0 0 1 12 2.7zM10.9 8.6h2.2v6h-2.2zM12 16.2a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z"],
+  bolt: ["M13.3 2.3 4.7 13.3a.7.7 0 0 0 .55 1.1h5.2l-1 6.9c-.1.7.8 1.1 1.25.5l8.6-11a.7.7 0 0 0-.55-1.1h-5.2l1-6.9c.1-.7-.8-1.1-1.25-.5z"],
+};
+const rqIcon = (name, cls) => svgIcon(RQ_ICONS[name], `rq-i${name === "warn" || name === "bolt" ? " f" : ""}${cls ? " " + cls : ""}`);
+
+/** Text or arguments; "old → new" shows the old part dimmed and the new one bold, splitting at the first arrow. */
+function valueNode(s, isQuoted, change) {
+  const cls = isQuoted ? "rq-args" : "rq-text";
+  const i = change ? s.indexOf(" → ") : -1;
+  if (i < 0) return isQuoted ? quoted(s, cls) : h("span", { class: cls }, s);
+  const part = (t) => (isQuoted ? quoted(t) : t);
+  return h("span", { class: `${cls} rq-wn` }, h("span", { class: "rq-was" }, part(s.slice(0, i))), " ", h("span", { class: "rq-now" }, rqIcon("to", "rq-to"), part(s.slice(i + 3))));
+}
+
+function factNode(f) {
+  return h("li", { class: f.red ? "rq-fact is-red" : "rq-fact" }, rqIcon(f.icon), h("div", null,
+    f.label ? h(f.strong ? "b" : "span", { class: "rq-text" }, f.label) : null,
+    f.path ? pieces(f.path, "rq-args rq-dim") : null,
+    f.args ? valueNode(f.args, true, f.change) : null,
+    f.text ? valueNode(f.text, false, f.change) : null));
+}
+
+function chainNode(n, danger) {
+  if (n.kind === "tail") return h("li", { class: "rq-node rq-tail" }, h("span"), h("span", { class: "rq-word" }, n.word, n.prod ? prodMark() : null));
+  const tone = n.prod || (n.kind === "unlock" && danger) ? " prod" : n.kind === "key" || n.kind === "unlock" ? " key" : "";
+  return h("li", { class: n.sub ? "rq-node sub" : "rq-node" },
+    h("span", { class: "rq-tile" + tone }, rqIcon(n.kind)),
+    h("div", null,
+      n.word ? h("span", { class: "rq-word" }, n.word) : null,
+      n.title ? h("span", { class: "rq-title" }, n.title, n.prod ? prodMark() : null) : h("span", { class: "rq-name" }, pieces(n.name), n.prod ? [" ", prodMark()] : null),
+      n.path ? pieces(n.path, "rq-path") : null,
+      n.facts.length ? h("ul", { class: "rq-facts" }, n.facts.map(factNode)) : null));
+}
+
+/** The agent's own words, the only thing on this screen shaped like a speech bubble, and nobody checked them. */
+function claimNode(card) {
+  const { claim } = card;
+  if (card.self) return h("p", { class: "rq-self" }, "Từ ", quoted(card.who));
+  // An old broker carries no reason at all, so its card does not claim the agent gave none.
+  if (!claim.reason) return h("p", { class: "rq-self" }, card.legacy ? "Từ " : null, quoted(card.who), card.legacy ? null : " không nêu lý do");
+  return h("section", { class: "rq-claim" }, h("span", { class: "rq-claim-av" }, rqIcon("term")), h("div", null,
+    h("div", { class: "rq-bubble" }, quoted(claim.reason.replace(/[“”„‟«»]/g, '"'))),
+    h("div", { class: "rq-claim-cap" }, "Lời ", quoted(card.who), ", chưa kiểm chứng"),
+    claim.reason_len > 0 ? h("div", { class: "rq-claim-cap" }, `Đã cắt, bản đầy đủ dài ${claim.reason_len} ký tự`) : null));
+}
+
+/** Opens under "Chi tiết": what the face leaves out, technical facts, the command, the policy diff. */
+function detailNode(card, p) {
+  const { claim } = card;
+  const fact = (label, value) => h("div", { class: "rq-tech-fact" }, h("div", { class: "rq-dim" }, label), quoted(value, "rq-args"));
+  return h("div", { class: "rq-tech", hidden: true },
+    card.items.filter((i) => i.name && (i.env || i.noun) && !i.glob).map((i) => fact("Loại secret", `${i.name}: ${[i.noun, i.env].filter(Boolean).join(", ")}`)),
+    claim.agent ? fact("Tên agent tự khai", claim.agent) : null,
+    claim.dir ? fact("Thư mục agent tự khai", claim.dir) : null,
+    card.tech.map((t) => fact(t.label, t.value)),
+    p.command && !card.tech.some((t) => t.label === "Lệnh") ? fact("Lệnh", p.command) : null,
+    p.detail ? diffNode(p.detail) : null);
+}
+
 function buildCard(from, p) {
-  const key = `${from}/${p.rid}`;
-  const node = h("div", { class: p.prod ? "kg-req is-prod" : "kg-req" });
-  const meta = h("div", { class: "kg-meta" }, metaText(p));
-  const bar = h("div");
-  bar.style.width = ttlPct(p).toFixed(1) + "%";
-  const c = { node, p, meta, bar, from };
-  const doneText = decided.get(key);
-  if (doneText) {
-    showDone(c, doneText);
-    return c;
-  }
-  const kids = [
-    h("div", { class: "kg-req-top" },
-      tile(OP_ICON[p.op] ?? "key", p.prod ? "bad" : "warn"),
-      h("div", { class: "kg-req-head" }, h("div", { class: "kg-req-op" }, opTitle(p)), meta),
-      p.prod ? chip("PROD", "bad") : null),
-    p.secrets.length ? h("div", { class: "kg-req-secs" }, p.secrets.map((s) => chip(s, "", "kg-chip-mono"))) : null,
-    h("div", { class: "kg-code" }, p.command),
-    h("div", { class: "kg-ttl", "aria-hidden": "true" }, bar),
-  ];
-  if (p.detail) {
-    const box = diffNode(p.detail);
-    const more = h("button", { class: "kg-more", type: "button" }, "Chi tiết (diff và cảnh báo)");
-    more.addEventListener("click", () => {
-      box.hidden = !box.hidden;
-      more.textContent = box.hidden ? "Chi tiết (diff và cảnh báo)" : "Ẩn chi tiết";
-    });
-    kids.push(more, box);
-  }
-  const err = h("div", { class: "kg-result", hidden: true });
-  const btns = [];
-  const mk = (text, cls, choice, ico) => {
-    const b = h("button", { class: cls, type: "button" }, ico ? icon(ico) : null, text);
-    b.addEventListener("click", () => decide(c, choice, btns, err));
-    btns.push(b);
+  const parsed = p.card ? parseCard(p) : null;
+  const card = parsed ?? legacyCard(p);
+  const unread = !!p.card && !parsed; // this app cannot know what such a card would have warned about
+  const { nodes, question, red } = layout(card, p);
+  const danger = red || unread;
+  const c = { key: `${from}/${p.rid}`, p, from, card, btns: [], sending: false, armed: 0, next: null, left: h("span", { class: "rq-left" }, leftText(p)) };
+  const err = h("p", { class: "rq-alert", role: "alert", hidden: true });
+  const mk = (text, cls, choice) => {
+    if (!p.choices.includes(choice)) return null;
+    const b = h("button", { class: `rq-btn ${cls}`, type: "button" }, text);
+    b.addEventListener("click", () => decide(c, choice, b, err));
+    c.btns.push(b);
     return b;
   };
-  const row = h("div", { class: "kg-req-btns" });
-  if (p.choices.includes("deny")) row.append(mk("Từ chối", "kg-btn danger", "deny"));
-  if (p.choices.includes("allow")) row.append(mk("Cho phép", "kg-btn kg-btn-ico primary wide", "allow", "check"));
-  kids.push(row);
-  if (p.op === "grant") kids.push(h("div", { class: "kg-meta kg-mt6" }, "Cho phép: nhớ đến khi thu hồi, lần sau không hỏi lại cặp secret–lệnh này."));
-  if (p.choices.includes("session")) kids.push(mk("Cho phép và mở phiên làm việc (không hỏi gì nữa)", "kg-more kg-req-alt", "session"));
-  kids.push(err);
-  node.replaceChildren(...kids.flat().filter(Boolean));
+  const tech = detailNode(card, p);
+  const more = card.warnings ? `Chi tiết, có ${card.warnings} cảnh báo` : "Chi tiết";
+  const toggle = h("button", { class: "rq-link", type: "button", "aria-expanded": "false" }, h("span", null, more), rqIcon("right"));
+  toggle.addEventListener("click", () => {
+    tech.hidden = !tech.hidden;
+    toggle.setAttribute("aria-expanded", String(!tech.hidden));
+    updateBelow();
+  });
+  c.node = h("section", { class: "rq-card", tabindex: "-1", "aria-label": question },
+    parsed ? null : h("p", { class: unread ? "rq-old is-red" : "rq-old" }, unread
+      ? "App chưa đọc được thẻ kiểu mới, mở lại app để cập nhật."
+      : "KeyGate trên laptop là bản cũ, thẻ ít thông tin hơn."),
+    h("ol", { class: danger ? "rq-chain danger" : "rq-chain" }, nodes.map((n) => chainNode(n, danger))),
+    card.more.map((m) => h("p", { class: "rq-more" }, m)),
+    h("div", { class: "rq-foot" }, toggle, c.left),
+    tech);
+  c.claim = claimNode(card);
+  c.nextBox = h("div");
+  c.redBtn = h("button", { class: "rq-btn rq-more-red", type: "button", hidden: true }, rqIcon("down"), h("span"));
+  c.redBtn.addEventListener("click", () => {
+    const r = c.reds[0], view = ui.rqMain.getBoundingClientRect();
+    if (!r) return;
+    // One taller than the view is first brought to the top, then read on to its end.
+    const atTop = r.getBoundingClientRect().top < view.top + 24;
+    r.scrollIntoView({ block: atTop ? "end" : "start", behavior: "smooth" });
+  });
+  c.below = h("button", { class: "rq-below", type: "button", hidden: true }, h("span", null, "Còn nội dung bên dưới", rqIcon("down")));
+  c.below.addEventListener("click", () => ui.rqMain.scrollTo({ top: ui.rqMain.scrollHeight, behavior: "smooth" }));
+  const deny = mk("Từ chối", "", "deny");
+  c.allow = mk("Cho phép", danger ? "danger" : "primary", "allow");
+  c.session = card.session ? mk("Cho phép và mở phiên làm việc", "tinted rq-btn-alt", "session") : null;
+  c.dock = h("div", { class: "rq-dock" }, c.below, err,
+    h("div", { class: deny && c.allow ? "rq-btns two" : "rq-btns" }, deny, c.redBtn, c.allow),
+    c.session, c.session ? h("p", { class: "rq-dock-note" }, card.session) : null,
+    card.deny ? h("p", { class: "rq-dock-note" }, card.deny) : null);
+  c.reds = [...c.node.querySelectorAll(".is-red")];
   return c;
 }
 
-function showDone(c, text) {
-  c.node.className = "kg-req done";
-  c.meta = null;
-  const denied = text.startsWith("Đã từ chối");
-  c.node.replaceChildren(h("div", { class: "kg-req-top" },
-    tile(denied ? "x" : "check", denied ? "bad" : "ok"),
-    h("div", { class: "kg-req-head" }, h("div", { class: "kg-req-op" }, opTitle(c.p)), h("div", { class: "kg-meta" }, text))));
+/**
+ * c.reds holds the red lines whose end has not been on screen yet. Until the reader has reached them all,
+ * the button that leads to them stands where Cho phép will be.
+ */
+function updateBelow() {
+  const c = cards.get(shown);
+  if (!c?.node.isConnected || c.sending) return;
+  const m = ui.rqMain;
+  const limit = m.getBoundingClientRect().bottom - 18; // the fade over the buttons hides the last lines
+  c.reds = c.reds.filter((r) => r.getBoundingClientRect().bottom > limit);
+  const n = c.reds.length;
+  if (n) c.redBtn.lastChild.textContent = `Còn ${n} mục đỏ`;
+  if (c.redBtn.hidden !== !n) {
+    if (!n) arm(c);
+    c.redBtn.hidden = !n;
+  }
+  if (c.allow) c.allow.hidden = n > 0;
+  c.session?.classList.toggle("rq-wait", n > 0); // keeps its place, so nothing moves when it appears
+  c.below.hidden = n > 0 || m.scrollHeight - m.scrollTop - m.clientHeight < 12;
 }
 
-async function decide(c, choice, btns, err) {
-  for (const b of btns) b.disabled = true;
+const DONE_TEXT = { allow: "Đã cho phép", deny: "Đã từ chối", session: "Đã cho phép và mở phiên" };
+async function decide(c, choice, btn, err) {
+  c.sending = true;
+  for (const b of c.btns) b.disabled = true;
   err.hidden = true;
   try {
     const digest = await P.pendingDigest(c.p);
     await sendEnvelope(c.from, { kind: "decision", rid: c.p.rid, digest, choice });
-    const text = choice === "deny" ? "Đã từ chối · vừa xong" : choice === "session" ? "Đã cho phép và mở phiên · vừa xong" : "Đã cho phép · vừa xong";
-    decided.set(`${c.from}/${c.p.rid}`, text);
-    showDone(c, text);
-    renderAll();
   } catch (e) {
     err.textContent = e.message;
     err.hidden = false;
-    for (const b of btns) b.disabled = false;
+    c.sending = false;
+    for (const b of c.btns) b.disabled = false;
+    return;
   }
+  decided.add(c.key);
+  closing = c.key;
+  btn.replaceChildren(rqIcon("check"), DONE_TEXT[choice]);
+  btn.classList.add("is-chosen");
+  c.dock.classList.add("is-decided");
+  setTimeout(() => {
+    if (closing === c.key) closing = "";
+    renderAll();
+  }, DONE_MS);
 }
 
 // ---- tab Secret ----
@@ -1093,14 +1265,14 @@ function renderSecretList() {
     if (label) kids.push(section(label, g.length));
     kids.push(h("div", { class: label ? "kg-group" : "kg-group kg-mt6" }, g.map((s) => secretRow(s, prefix))));
   }
-  if (rows.length === 0) kids.push(emptyState("search", "", "Không có secret nào khớp", "Đổi từ khóa hoặc bộ lọc môi trường."));
+  if (rows.length === 0) kids.push(emptyState("Không có secret nào khớp", "Đổi từ khóa hoặc bộ lọc môi trường."));
   kids.push(h("p", { class: "kg-note kg-center" }, "Chỉ có tên và thông tin mô tả. Giá trị không bao giờ rời laptop."));
   ui.secretList.replaceChildren(...kids.filter(Boolean));
 }
 function paneSecret(v) {
   if (!v || !v.unlocked) {
     adding = false;
-    return [emptyState("lock", "", "Vault đang khóa", "Mở khóa để xem và thêm secret.")];
+    return [emptyState("Vault đang khóa", "Mở khóa để xem và thêm secret.")];
   }
   if (adding) return paneAdd(v);
   renderSecretList();
@@ -1120,13 +1292,13 @@ function grantItem(g) {
       h("div", { class: "kg-item-name kg-mono" }, g.secret),
       h("div", { class: "kg-pattern" }, g.pattern),
       g.dir ? h("div", { class: "kg-item-sub" }, icon("folder", "kg-ico-s"), h("span", { class: "kg-mono kg-break" }, g.dir)) : null,
-      h("div", { class: "kg-item-sub" }, chip(grantBy(g), byTone), exp, h("span", null, stamp(parseTime(g.at))))),
+      h("div", { class: "kg-item-sub" }, chip(grantBy(g), byTone), exp, h("span", null, "cấp " + stamp(parseTime(g.at))))),
     b);
 }
 function paneGrant(v) {
   const gs = [...(v?.grants ?? [])];
   ui.grantCount.textContent = String(gs.length);
-  if (gs.length === 0) return [ui.grantHead, emptyState("grant", "", "Chưa có grant nào", "Bấm Cho phép ở tab Duyệt sẽ nhớ đúng cặp secret–lệnh đó tới khi thu hồi.")];
+  if (gs.length === 0) return [ui.grantHead, emptyState("Chưa có grant nào", "Bấm Cho phép ở tab Duyệt sẽ nhớ đúng cặp secret–lệnh đó tới khi thu hồi.")];
   const at = (g) => parseTime(g.at);
   const sort = ui.grantSort.value;
   if (sort === "secret") gs.sort((a, b) => a.secret.localeCompare(b.secret) || at(b) - at(a));
@@ -1179,7 +1351,7 @@ function logItem(a) {
       a.secret ? h("div", { class: "kg-item-sec kg-mono" }, a.secret) : null,
       h("div", { class: "kg-item-sub" },
         a.approval ? chip(approvalLabel(a.approval), a.approval === "session" ? "ok" : a.approval.startsWith("remote:") ? "acc" : "") : null,
-        a.agent ? h("span", null, a.agent) : null)),
+        a.agent ? quoted(a.agent) : null)),
     h("div", { class: "kg-item-end" },
       h("time", null, hhmm(a.time * 1000)),
       a.event === "run" ? chip(`exit ${a.exit}`, failed ? "bad" : "ok") : null));
@@ -1189,7 +1361,7 @@ function paneLog(v) {
   const rows = [...(v?.audit ?? [])].filter((a) => f === "all" || logClass(a.event) === f).sort((a, b) => b.time - a.time);
   const out = [ui.logHead, ui.logSeg.node];
   if (rows.length === 0) {
-    out.push(emptyState("log", "", "Chưa có dòng nhật ký", f === "all" ? "Mọi lần cấp, chạy, từ chối trên laptop sẽ hiện ở đây." : "Không có dòng nào thuộc loại này."));
+    out.push(emptyState("Chưa có dòng nhật ký", f === "all" ? "Mọi lần cấp, chạy, từ chối trên laptop sẽ hiện ở đây." : "Không có dòng nào thuộc loại này."));
     return out;
   }
   let day = null, group = null;

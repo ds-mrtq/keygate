@@ -8,6 +8,7 @@ const subtle = globalThis.crypto.subtle;
 export const LABEL_MSG = "kg/v1/msg\0";
 export const LABEL_MSG_KEY = "kg/v1/msg-key\0";
 export const LABEL_APPROVAL_REQ = "kg/v1/approval-req\0";
+export const LABEL_APPROVAL_REQ2 = "kg/v2/approval-req\0";
 export const LABEL_RELAY_REQ = "kg/v1/relay-req\0";
 export const LABEL_MEMBER = "kg/v1/member\0";
 
@@ -371,11 +372,16 @@ export async function pairWords(code, nonce) {
 
 // ---- pending digest ----
 
-/** "sha256:"+hex(sha256(LabelApprovalReq + lp(rid)+lp(op)+u64(n)+lp(s_i)…+lp(command)+lp(detail)+lp(bind)+u64(exp))). */
+/**
+ * remote.Pending.Digest. v1: "sha256:"+hex(sha256(LabelApprovalReq + lp(rid)+lp(op)+u64(n)+lp(s_i)…+lp(command)+lp(detail)+lp(bind)+u64(exp))).
+ * With a card (v2): LabelApprovalReq2, the same fields, then lp(agent)+lp(peer)+u64(prod)+lp(card).
+ */
 export async function pendingDigest(p) {
-  const parts = [enc.encode(LABEL_APPROVAL_REQ), lp(p.rid), lp(p.op), u64(p.secrets.length)];
+  const v2 = typeof p.card === "string" && p.card !== "";
+  const parts = [enc.encode(v2 ? LABEL_APPROVAL_REQ2 : LABEL_APPROVAL_REQ), lp(p.rid), lp(p.op), u64(p.secrets.length)];
   for (const s of p.secrets) parts.push(lp(s));
   parts.push(lp(p.command), lp(p.detail), lp(p.bind), u64(p.exp));
+  if (v2) parts.push(lp(p.agent), lp(p.peer), u64(p.prod ? 1 : 0), lp(p.card));
   return "sha256:" + hex(await sha256(concat(...parts)));
 }
 

@@ -244,6 +244,19 @@ func splitDash(args []string) (before, after []string, found bool) {
 func (a *app) client() *brokerclient.Client {
 	c := brokerclient.New(broker.SockPath(a.home))
 	c.Note = func(msg string) { fmt.Fprintln(a.errw, "kg:", msg) }
+	c.Caller.Agent = a.agent("")
+	return c
+}
+
+// reasonFlag adds --reason to a command that may ask a human for approval.
+func reasonFlag(fs *flag.FlagSet) *string {
+	return fs.String("reason", "", "một câu cho người duyệt: cần việc này để làm gì (hiện là lời agent tự khai)")
+}
+
+// clientWhy is client with the caller's reason.
+func (a *app) clientWhy(reason string) *brokerclient.Client {
+	c := a.client()
+	c.Caller.Reason = reason
 	return c
 }
 

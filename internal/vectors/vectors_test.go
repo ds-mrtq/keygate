@@ -72,7 +72,12 @@ type Vectors struct {
 	// RevokeApprover is members[4] (not in Members): the laptop revokes the phone with its own key.
 	RevokeApprover MemVec  `json:"revoke_approver"`
 	Msg            *MsgVec `json:"msg"`
-	PendingDigest  struct {
+	// PendingDigestV2 is a request that carries a card.
+	PendingDigestV2 struct {
+		Pending remote.Pending `json:"pending"`
+		Digest  string         `json:"digest"`
+	} `json:"pending_digest_v2"`
+	PendingDigest struct {
 		Pending remote.Pending `json:"pending"`
 		Digest  string         `json:"digest"`
 	} `json:"pending_digest"`
@@ -254,6 +259,8 @@ func gen(t *testing.T) *Vectors {
 		Detail: "+ allow: python mantis_api.py\n- allow: old\nCẢNH BÁO: grant mới", Bind: "sha256:" + hex.EncodeToString(seq(0, 32)), Agent: "claude", Peer: "pid 4242 (node.exe)", Prod: true,
 		Created: 1762848000, Exp: 1762849800, Choices: []string{"deny", "allow"}}
 	v.PendingDigest.Pending, v.PendingDigest.Digest = pd, pd.Digest()
+	pd.Card = `{"v":1,"title":"Xin dùng một secret để chạy chương trình","who":"demo-agent","items":[{"noun":"API key","name":"demo/api-key","env":"PROD","prod":true,"lines":[]}],"more":[],"allow":["Lệnh chạy ngay."],"session":"","deny":"Lệnh không chạy.","claim":{"agent":"","dir":"dự án demo-app","reason":"Kiểm tra <báo cáo> & đối soát","reason_len":0},"tech":[]}`
+	v.PendingDigestV2.Pending, v.PendingDigestV2.Digest = pd, pd.Digest()
 
 	cp := &checkpoint.Checkpoint{V: 1, Vault: vault, Dev: dev, Time: "2026-11-10T00:00:00Z", MembersN: 3, Seen: map[string]uint64{dev: 3, "dev_zzzzzzzzzz": 7, "dev_bbbbbbbbbb": 1}}
 	cp.Sign(devPriv)
@@ -435,6 +442,31 @@ func TestSpecCrossCheck(t *testing.T) {
 	// "dev_abcdefghij" < "dev_bbbbbbbbbb" < "dev_zzzzzzzzzz" lexicographically
 	if hex.EncodeToString(c) != v.Checkpoint.CanonicalHex {
 		t.Fatal("checkpoint canonical mismatch")
+	}
+
+	// approval request with a card (digest v2)
+	p := v.PendingDigestV2.Pending
+	a := []byte("kg/v2/approval-req\x00")
+	a = append(a, lp([]byte(p.RID))...)
+	a = append(a, lp([]byte(p.Op))...)
+	a = append(a, u64(uint64(len(p.Secrets)))...)
+	for _, s := range p.Secrets {
+		a = append(a, lp([]byte(s))...)
+	}
+	for _, s := range []string{p.Command, p.Detail, p.Bind} {
+		a = append(a, lp([]byte(s))...)
+	}
+	a = append(a, u64(uint64(p.Exp))...)
+	a = append(a, lp([]byte(p.Agent))...)
+	a = append(a, lp([]byte(p.Peer))...)
+	var prod uint64
+	if p.Prod {
+		prod = 1
+	}
+	a = append(a, u64(prod)...)
+	a = append(a, lp([]byte(p.Card))...)
+	if sum := sha256.Sum256(a); p.Card == "" || "sha256:"+hex.EncodeToString(sum[:]) != v.PendingDigestV2.Digest {
+		t.Fatal("approval request v2 digest mismatch")
 	}
 
 	// wrap opens with the recovery key
