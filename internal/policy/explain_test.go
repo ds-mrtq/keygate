@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +12,11 @@ import (
 const (
 	hashA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	hashB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	job   = "python path:D:/repos/demo/tools/job.py "
+	job   = "python path:/srv/repos/demo/tools/job.py "
 )
+
+// pinnable is an interpreter path this system calls absolute, as a content pin requires.
+var pinnable = map[bool]string{true: "D:/py/python.exe", false: "/opt/py/python"}[runtime.GOOS == "windows"]
 
 func onePolicy(t *testing.T, name, fields string, cmds ...string) *Policy {
 	t.Helper()
@@ -48,7 +52,7 @@ func TestExplain(t *testing.T) {
 			[]want{{LevelWiden, "Thêm chương trình", "Sửa file là phải xin lại"}, {LevelWiden, LabelAdd, " | "}}, nil},
 		{"new script without a pin", onePolicy(t, s, "", "curl"), onePolicy(t, s, "", "curl", job),
 			[]want{{LevelDanger, LabelUnpinned, "Ai sửa file"}, {LevelWiden, LabelAdd, "tham số tùy ý"}}, nil},
-		{"new script, only the interpreter pinned", onePolicy(t, s, "", "curl"), onePolicy(t, s, "", "curl", "D:/py/python.exe "+hashA+" path:D:/repos/demo/job.py"),
+		{"new script, only the interpreter pinned", onePolicy(t, s, "", "curl"), onePolicy(t, s, "", "curl", pinnable+" "+hashA+" path:/srv/repos/demo/job.py"),
 			[]want{{LevelDanger, LabelUnpinned, "Ai sửa file"}, {LevelWiden, LabelAdd, "tham số tùy ý"}}, nil},
 		{"same script, new content", onePolicy(t, s, "", job+hashA+" !exact"), onePolicy(t, s, "", job+hashB+" !exact"),
 			[]want{{LevelChange, "Cùng script, nội dung đã đổi", ""}}, []string{"Thêm chương trình", "Gỡ quyền của chương trình"}},
