@@ -33,9 +33,10 @@ const (
 	LabelRecovery   = "kg/v1/recovery\x00"
 	LabelLocalMac   = "kg/v1/local-mac\x00"
 
-	LabelMsg         = "kg/v1/msg\x00"
-	LabelMsgKey      = "kg/v1/msg-key\x00"
-	LabelApprovalReq = "kg/v1/approval-req\x00"
+	LabelMsg          = "kg/v1/msg\x00"
+	LabelMsgKey       = "kg/v1/msg-key\x00"
+	LabelApprovalReq  = "kg/v1/approval-req\x00"
+	LabelApprovalReq2 = "kg/v2/approval-req\x00" // request with a readable card
 )
 
 // Sizes.

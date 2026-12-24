@@ -260,6 +260,10 @@ func (b *Broker) session(ctx context.Context) (*session, error) { return b.unloc
 // password typed at the broker's own terminal.
 var errNoPresenceUnlock = errors.New("vault đang khóa: hệ thống không có user-presence, mở khóa cần mật khẩu thiết bị gõ tại terminal của broker")
 
+// opensSessionKey marks a ctx whose unlock also opens the work session. Its *bool is set once a human
+// approved exactly that; it stays false when another caller's unlock got there first.
+type opensSessionKey struct{}
+
 func (b *Broker) unlockSession(ctx context.Context, startup bool) (*session, error) {
 	b.mu.Lock()
 	s := b.sess
@@ -277,7 +281,15 @@ func (b *Broker) unlockSession(ctx context.Context, startup bool) (*session, err
 	}
 	b.mu.Unlock()
 
-	res, err := b.humanApprove(ctx, nil, approvalReq{op: "unlock", command: "mở khóa vault KeyGate", mode: policy.ApprovalUserPresence, session: true, startup: startup})
+	// At start-up and for `kg session start` this approval also opens the work session: say so, and
+	// keep it apart from a plain unlock request that would not.
+	approved, _ := ctx.Value(opensSessionKey{}).(*bool)
+	opens := startup || approved != nil
+	command := "mở khóa vault KeyGate"
+	if opens {
+		command += " và mở phiên làm việc"
+	}
+	res, err := b.humanApprove(ctx, nil, approvalReq{op: "unlock", command: command, mode: policy.ApprovalUserPresence, session: true, startup: startup, card: unlockCard(opens)})
 	if err != nil {
 		if isPending(err) {
 			return nil, err
@@ -293,6 +305,9 @@ func (b *Broker) unlockSession(ctx context.Context, startup bool) (*session, err
 	s, err = b.openStore()
 	if err != nil {
 		return nil, err
+	}
+	if approved != nil {
+		*approved = true
 	}
 	if res.choice == "session" {
 		b.openSession(s, res.by)
@@ -435,8 +450,8 @@ func (b *Broker) StartSession(ctx context.Context, peer string) error {
 	if b.SessionOpen() {
 		return nil
 	}
-	wasLocked := b.Locked()
-	s, err := b.session(ctx)
+	approved := false
+	s, err := b.session(context.WithValue(ctx, opensSessionKey{}, &approved))
 	if err != nil {
 		var ce *cmdErr
 		if errors.As(err, &ce) {
@@ -444,8 +459,11 @@ func (b *Broker) StartSession(ctx context.Context, peer string) error {
 		}
 		return fail(wire.CodeLocked, "%v", err)
 	}
-	if !wasLocked {
-		if _, err := b.humanApprove(ctx, s, approvalReq{op: "session", mode: policy.ApprovalUserPresence, peer: peer,
+	if b.SessionOpen() { // the unlock answered with "allow and open a session"
+		return nil
+	}
+	if !approved {
+		if _, err := b.humanApprove(ctx, s, approvalReq{op: "session", mode: policy.ApprovalUserPresence, peer: peer, card: sessionCard(),
 			command: "MỞ phiên làm việc (grant user-presence/device tự cấp, không tự khóa)"}); err != nil {
 			return refused(err, "mở phiên")
 		}
@@ -472,7 +490,7 @@ func (b *Broker) SetFromUI(ctx context.Context, r api.SetRequest, value string) 
 		return fail(wire.CodeBadRequest, "giá trị rỗng")
 	}
 	if b.exists(s, r.Name) {
-		if _, err := b.humanApprove(ctx, s, approvalReq{op: "overwrite", secrets: []string{r.Name}, localOnly: true, peer: "khay hệ thống",
+		if _, err := b.humanApprove(ctx, s, approvalReq{op: "overwrite", secrets: []string{r.Name}, localOnly: true, peer: "khay hệ thống", card: overwriteCard(secretItem(r.Name, r.Env, r.Kind)),
 			command: "GHI ĐÈ secret đã có", mode: policy.ApprovalUserPresence}); err != nil {
 			return refused(err, "ghi đè")
 		}

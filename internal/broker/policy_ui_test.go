@@ -194,7 +194,7 @@ func TestPolicyApplyAndWindowShowExactGrantDeletionWildcardFallback(t *testing.T
 	if delRow == nil {
 		t.Fatalf("PolicyForUI missing pending deletion row for team/qa/db: %+v", ov.Rows)
 	}
-	if !strings.Contains(delRow.What, "rơi về team/*") || !strings.Contains(delRow.What, "curl") {
+	if !strings.Contains(delRow.What, "Bỏ quyền riêng") || !strings.Contains(delRow.Detail, "“team/*”") || !strings.Contains(delRow.What, "curl") {
 		t.Fatalf("PolicyForUI deletion row does not show wildcard fallback: %+v", *delRow)
 	}
 	if delRow.Approval != "chữ ký điện thoại" {

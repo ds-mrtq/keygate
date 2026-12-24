@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 type fakeBroker struct {
 	lastReq   api.RunRequest
 	lastAgent string
+	reasons   []string
 	runErr    error
 }
 
@@ -23,14 +25,16 @@ func (f *fakeBroker) Status(context.Context) (api.Status, error) { return api.St
 func (f *fakeBroker) List(context.Context) ([]api.SecretInfo, error) {
 	return []api.SecretInfo{{Name: "db/test", Env: "test", Kind: "password"}}, nil
 }
-func (f *fakeBroker) RequestGrant(_ context.Context, secret string, argv []string, agent string) (api.GrantInfo, error) {
+func (f *fakeBroker) RequestGrant(ctx context.Context, secret string, argv []string, agent string) (api.GrantInfo, error) {
+	f.reasons = append(f.reasons, api.ReasonFrom(ctx))
 	f.lastAgent = agent
 	if secret == "deny" {
 		return api.GrantInfo{}, errors.New("denied by user")
 	}
 	return api.GrantInfo{Secret: secret, Pattern: argv[0] + " *", Approval: "user-presence", Expires: time.Unix(1700000000, 0).UTC()}, nil
 }
-func (f *fakeBroker) Run(_ context.Context, req api.RunRequest, stdout, stderr io.Writer) (int, error) {
+func (f *fakeBroker) Run(ctx context.Context, req api.RunRequest, stdout, stderr io.Writer) (int, error) {
+	f.reasons = append(f.reasons, api.ReasonFrom(ctx))
 	f.lastReq = req
 	if f.runErr != nil {
 		return 0, f.runErr
@@ -172,5 +176,17 @@ func TestContextCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return on cancel")
+	}
+}
+
+// The optional reason of both tools travels to the broker as the agent's claim.
+func TestReasonArgument(t *testing.T) {
+	fb := &fakeBroker{}
+	roundtrip(t, fb,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_grant","arguments":{"secret":"db/test","command":["sql"],"reason":"xem số liệu demo"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_with_secret","arguments":{"secrets":["db/test"],"argv":["sql"],"reason":"chạy thử demo"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_with_secret","arguments":{"secrets":["db/test"],"argv":["sql"]}}}`)
+	if want := []string{"xem số liệu demo", "chạy thử demo", ""}; !slices.Equal(fb.reasons, want) {
+		t.Fatalf("reasons %q, want %q", fb.reasons, want)
 	}
 }

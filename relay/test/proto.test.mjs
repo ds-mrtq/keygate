@@ -146,6 +146,14 @@ await check("pendingDigest equals pending_digest.digest", async () => {
   assert.equal(await P.pendingDigest(V.pending_digest.pending), V.pending_digest.digest);
 });
 
+await check("pendingDigest with a card equals pending_digest_v2.digest and binds every shown field", async () => {
+  const { pending, digest } = V.pending_digest_v2;
+  assert.equal(await P.pendingDigest(pending), digest);
+  for (const change of [{ card: pending.card + " " }, { agent: "x" }, { peer: "x" }, { prod: !pending.prod }]) {
+    assert.notEqual(await P.pendingDigest({ ...pending, ...change }), digest, Object.keys(change)[0]);
+  }
+});
+
 await check("canonicalRelay layout and base32/base64 helpers", async () => {
   const c = await P.canonicalRelay("GET", "/v/x/members?since=0", "2026-11-11T08:00:00.000Z", null);
   const want = Buffer.concat([

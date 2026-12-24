@@ -37,6 +37,10 @@ type Change struct {
 	Approval string
 	TTL      string
 	Fields   []FieldChange // mod/oracle: settings that changed, besides allow_commands; add/del-with-fallback: optional settings (New only)
+
+	// Was and Now are the grants that governed Secret before and after (nil = denied), for Explain.
+	Was, Now *Grant
+	NoBase   bool // no trusted previous policy: nothing can be said about "before"
 }
 
 // Warning is one risky setting of the new policy. Old = its grant is identical to the one in the
@@ -133,6 +137,11 @@ func rawSettings(g Grant) string {
 func newChange(op string, g Grant) Change {
 	c := Change{Op: op, Secret: g.Pattern, Prod: IsProd(g.Pattern, ""), Commands: g.AllowCommands,
 		Delivery: deliveryText(g), Approval: ApprovalText(g.Approval), TTL: ttlText(g)}
+	if op == ChangeDel {
+		c.Was = &g
+	} else {
+		c.Now = &g
+	}
 	if op == ChangeAdd {
 		for _, f := range grantFields(g)[3:] { // max_runtime, allow_as: the three above have their own fields
 			c.Fields = append(c.Fields, FieldChange{Label: f.label, New: f.value})
@@ -242,7 +251,12 @@ func Changes(old, cur *Policy, secrets ...SecretRef) []Change {
 	for i, g := range cur.Grants {
 		o, had := oldG[g.Pattern]
 		if !had {
-			out = append(out, newChange(ChangeAdd, g))
+			c := newChange(ChangeAdd, g)
+			c.NoBase = old == nil
+			if old != nil && !isGlob(g.Pattern) {
+				c.Was, _ = old.Lookup(g.Pattern, secretEnv[g.Pattern])
+			}
+			out = append(out, c)
 			continue
 		}
 		var precedes []string
@@ -266,6 +280,7 @@ func Changes(old, cur *Policy, secrets ...SecretRef) []Change {
 			continue
 		}
 		c := newChange(ChangeMod, g)
+		c.Was = &o
 		if !sameGrant(o, g) {
 			diffGrantFields(&c, o, g)
 		}
@@ -281,7 +296,7 @@ func Changes(old, cur *Policy, secrets ...SecretRef) []Change {
 				c := newChange(ChangeDel, g)
 				if !isGlob(g.Pattern) {
 					if fb, err := cur.Lookup(g.Pattern, secretEnv[g.Pattern]); err == nil {
-						c.Fallback = fb.Pattern
+						c.Fallback, c.Now = fb.Pattern, fb
 						c.Commands = fb.AllowCommands
 						c.Delivery = deliveryText(*fb)
 						c.Approval = ApprovalText(fb.Approval)
@@ -328,6 +343,7 @@ func Changes(old, cur *Policy, secrets ...SecretRef) []Change {
 						continue // newly added wildcard already has a ChangeAdd row
 					}
 					c := newChange(ChangeMod, *curRes)
+					c.Was = oldRes
 					c.Secret = sec.Name
 					c.Prod = IsProd(sec.Name, sec.Env)
 					c.Fields = append(c.Fields, FieldChange{Label: "quyền áp dụng", Old: oldPat, New: curPat})
@@ -360,6 +376,7 @@ func Changes(old, cur *Policy, secrets ...SecretRef) []Change {
 							Approval: ApprovalText(ApprovalDeny),
 							TTL:      ttlText(Grant{}),
 							Removed:  oldRes.AllowCommands,
+							Was:      oldRes,
 							Fields: []FieldChange{
 								{Label: "quyền áp dụng", Old: oldPat, New: "(bị chặn)"},
 								{Label: "duyệt", Old: ApprovalText(oldRes.Approval), New: ApprovalText(ApprovalDeny)},

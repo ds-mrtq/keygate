@@ -49,6 +49,7 @@ func (a *app) cmdBroker(args []string) error {
 // squatted socket or an agent without a terminal never sees or supplies it.
 func (a *app) cmdSet(args []string) error {
 	fs := newFS("set", a.errw)
+	reason := reasonFlag(fs)
 	kind := fs.String("kind", "env", "env|file|oracle-wallet|template")
 	env := fs.String("env", "dev", "test|dev|prod|...")
 	envName := fs.String("env-name", "", "tên biến môi trường")
@@ -75,7 +76,7 @@ func (a *app) cmdSet(args []string) error {
 	} else {
 		fmt.Fprintln(a.errw, "Nhập giá trị trong cửa sổ của broker (nó sẽ hỏi, ẩn).")
 	}
-	if err := a.client().Set(context.Background(), args2); err != nil {
+	if err := a.clientWhy(*reason).Set(context.Background(), args2); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "Đã lưu %s (kind=%s, env=%s)\n", req.Name, req.Kind, req.Env)
@@ -85,6 +86,7 @@ func (a *app) cmdSet(args []string) error {
 // cmdImport sends file paths only; the broker reads the file itself after a human approval.
 func (a *app) cmdImport(args []string) error {
 	fs := newFS("import", a.errw)
+	reason := reasonFlag(fs)
 	dotenv := fs.String("dotenv", "", "đường dẫn file .env")
 	gl := fs.String("gitleaks", "", "báo cáo gitleaks JSON (không có --redact)")
 	prefix := fs.String("prefix", "", "tiền tố tên secret, vd llm/")
@@ -107,7 +109,7 @@ func (a *app) cmdImport(args []string) error {
 		if *dotenv == "" || *rewrite {
 			return errors.New("--compare chỉ dùng với --dotenv và không kèm --rewrite")
 		}
-		cr, err := a.client().Compare(context.Background(), ia)
+		cr, err := a.clientWhy(*reason).Compare(context.Background(), ia)
 		if err != nil {
 			return err
 		}
@@ -122,7 +124,7 @@ func (a *app) cmdImport(args []string) error {
 		}
 		return nil
 	}
-	r, err := a.client().Import(context.Background(), ia)
+	r, err := a.clientWhy(*reason).Import(context.Background(), ia)
 	if err != nil {
 		return err
 	}
@@ -165,6 +167,7 @@ func (a *app) cmdList(args []string) error {
 func (a *app) cmdRun(args []string, isResolve bool) error {
 	flagArgs, argv, found := splitDash(args)
 	fs := newFS("run", a.errw)
+	reason := reasonFlag(fs)
 	var secrets multiFlag
 	fs.Var(&secrets, "secret", "tên secret (lặp lại được)")
 	as := fs.String("as", "", "env|file|wallet")
@@ -192,7 +195,7 @@ func (a *app) cmdRun(args []string, isResolve bool) error {
 	} else if len(pos) != 0 {
 		return fmt.Errorf("tham số thừa trước --: %v", pos)
 	}
-	code, err := a.client().Run(context.Background(), req, a.out, a.errw)
+	code, err := a.clientWhy(*reason).Run(context.Background(), req, a.out, a.errw)
 	if err != nil {
 		return err
 	}
@@ -205,6 +208,7 @@ func (a *app) cmdRun(args []string, isResolve bool) error {
 func (a *app) cmdGrant(args []string) error {
 	flagArgs, argv, found := splitDash(args)
 	fs := newFS("grant", a.errw)
+	reason := reasonFlag(fs)
 	agent := fs.String("agent", a.agent("cli"), "nhãn người gọi")
 	pos, err := parseArgs(fs, flagArgs)
 	if err != nil {
@@ -213,7 +217,7 @@ func (a *app) cmdGrant(args []string) error {
 	if len(pos) != 1 || !found || len(argv) == 0 {
 		return errors.New("dùng: kg grant <secret> -- lệnh…")
 	}
-	g, err := a.client().RequestGrant(context.Background(), pos[0], argv, *agent)
+	g, err := a.clientWhy(*reason).RequestGrant(context.Background(), pos[0], argv, *agent)
 	if err != nil {
 		return err
 	}
@@ -223,6 +227,7 @@ func (a *app) cmdGrant(args []string) error {
 
 func (a *app) cmdReveal(args []string) error {
 	fs := newFS("reveal", a.errw)
+	reason := reasonFlag(fs)
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -230,7 +235,7 @@ func (a *app) cmdReveal(args []string) error {
 	if len(pos) != 1 {
 		return errors.New("dùng: kg reveal <tên>")
 	}
-	if err := a.client().Reveal(context.Background(), pos[0]); err != nil {
+	if err := a.clientWhy(*reason).Reveal(context.Background(), pos[0]); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Giá trị đã được hiển thị trên cửa sổ của broker (không trả về qua socket).")
@@ -343,10 +348,20 @@ func (a *app) cmdPolicy(args []string) error {
 	if len(args) > 0 && args[0] == "pin" {
 		return a.cmdPolicyPin(args[1:])
 	}
-	if len(args) != 1 || args[0] != "apply" {
-		return errors.New("dùng: kg policy apply | kg policy pin [--dry-run] <policy.yaml>")
+	const use = "dùng: kg policy apply [--reason \"…\"] | kg policy pin [--dry-run] <policy.yaml>"
+	if len(args) == 0 || args[0] != "apply" {
+		return errors.New(use)
 	}
-	r, err := a.client().PolicyApply(context.Background())
+	fs := newFS("policy apply", a.errw)
+	reason := reasonFlag(fs)
+	pos, err := parseArgs(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return errors.New(use)
+	}
+	r, err := a.clientWhy(*reason).PolicyApply(context.Background())
 	if err != nil {
 		return err
 	}
@@ -424,6 +439,7 @@ func (a *app) cmdMCP(args []string) error {
 
 func (a *app) cmdDelete(args []string) error {
 	fs := newFS("delete", a.errw)
+	reason := reasonFlag(fs)
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -431,7 +447,7 @@ func (a *app) cmdDelete(args []string) error {
 	if len(pos) == 0 {
 		return errors.New("dùng: kg delete <tên> [<tên>...]")
 	}
-	r, err := a.client().Delete(context.Background(), pos)
+	r, err := a.clientWhy(*reason).Delete(context.Background(), pos)
 	if err != nil {
 		return err
 	}
@@ -440,17 +456,23 @@ func (a *app) cmdDelete(args []string) error {
 }
 
 func (a *app) cmdSession(args []string) error {
-	if len(args) != 1 || (args[0] != "start" && args[0] != "end") {
+	fs := newFS("session", a.errw)
+	reason := reasonFlag(fs)
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || (pos[0] != "start" && pos[0] != "end") || (pos[0] == "end" && *reason != "") {
 		return errors.New("dùng: kg session start | kg session end")
 	}
-	if args[0] == "end" {
+	if pos[0] == "end" {
 		if err := a.client().SessionEnd(context.Background()); err != nil {
 			return err
 		}
 		fmt.Fprintln(a.out, "Đã kết thúc phiên làm việc; grant cấp trong phiên bị xóa, grant đã duyệt riêng (kg grants) vẫn giữ.")
 		return nil
 	}
-	if err := a.client().SessionStart(context.Background()); err != nil {
+	if err := a.clientWhy(*reason).SessionStart(context.Background()); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "Phiên làm việc đã mở: grant user-presence/device tự cấp (kể cả PROD có grant đúng tên), không tự khóa. Kết thúc: kg session end.")
@@ -471,6 +493,7 @@ func (a *app) cmdHash(args []string) error {
 
 func (a *app) cmdSame(args []string) error {
 	fs := newFS("same", a.errw)
+	reason := reasonFlag(fs)
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -478,7 +501,7 @@ func (a *app) cmdSame(args []string) error {
 	if len(pos) < 2 {
 		return errors.New("dùng: kg same <a> <b> [<c> ...] (so mọi tên với tên đầu)")
 	}
-	r, err := a.client().Same(context.Background(), pos)
+	r, err := a.clientWhy(*reason).Same(context.Background(), pos)
 	if err != nil {
 		return err
 	}
@@ -490,6 +513,7 @@ func (a *app) cmdSame(args []string) error {
 
 func (a *app) cmdCp(args []string) error {
 	fs := newFS("cp", a.errw)
+	reason := reasonFlag(fs)
 	envName := fs.String("env-name", "", "đặt env_name cho mọi đích")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -502,7 +526,7 @@ func (a *app) cmdCp(args []string) error {
 	for i := 0; i < len(pos); i += 2 {
 		ca.Pairs = append(ca.Pairs, wire.CopyPair{Src: pos[i], Dst: pos[i+1]})
 	}
-	r, err := a.client().Copy(context.Background(), ca)
+	r, err := a.clientWhy(*reason).Copy(context.Background(), ca)
 	if err != nil {
 		return err
 	}

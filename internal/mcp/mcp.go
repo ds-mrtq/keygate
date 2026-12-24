@@ -65,6 +65,8 @@ type tool struct {
 
 var strArray = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 
+var reasonArg = map[string]any{"type": "string", "description": "One sentence for the human approver: what this run is for. Shown as the agent's unverified claim."}
+
 var tools = []tool{
 	{
 		Name:        "list_secrets",
@@ -79,6 +81,7 @@ var tools = []tool{
 			"properties": map[string]any{
 				"secret":  map[string]any{"type": "string", "description": "Secret name, e.g. db/test"},
 				"command": strArray,
+				"reason":  reasonArg,
 			},
 			"required": []string{"secret", "command"},
 		},
@@ -92,6 +95,7 @@ var tools = []tool{
 				"secrets": strArray,
 				"argv":    strArray,
 				"dir":     map[string]any{"type": "string", "description": "Working directory (optional)"},
+				"reason":  reasonArg,
 			},
 			"required": []string{"secrets", "argv"},
 		},
@@ -233,11 +237,12 @@ func callTool(ctx context.Context, b api.Broker, name string, args json.RawMessa
 		var a struct {
 			Secret  string   `json:"secret"`
 			Command []string `json:"command"`
+			Reason  string   `json:"reason"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil || a.Secret == "" || len(a.Command) == 0 {
 			return textResult("request_grant: need secret (string) and command (string[])", true), nil
 		}
-		g, err := b.RequestGrant(ctx, a.Secret, a.Command, agentLabel)
+		g, err := b.RequestGrant(api.WithReason(ctx, a.Reason), a.Secret, a.Command, agentLabel)
 		if err != nil {
 			return textResult("request_grant: "+err.Error(), true), nil
 		}
@@ -249,12 +254,13 @@ func callTool(ctx context.Context, b api.Broker, name string, args json.RawMessa
 			Secrets []string `json:"secrets"`
 			Argv    []string `json:"argv"`
 			Dir     string   `json:"dir"`
+			Reason  string   `json:"reason"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil || len(a.Secrets) == 0 || len(a.Argv) == 0 {
 			return textResult("run_with_secret: need secrets (string[]) and argv (string[])", true), nil
 		}
 		var so, se capped
-		code, err := b.Run(ctx, api.RunRequest{Secrets: a.Secrets, Argv: a.Argv, Dir: a.Dir, Agent: agentLabel}, &so, &se)
+		code, err := b.Run(api.WithReason(ctx, a.Reason), api.RunRequest{Secrets: a.Secrets, Argv: a.Argv, Dir: a.Dir, Agent: agentLabel}, &so, &se)
 		if err != nil {
 			return textResult("run_with_secret: "+err.Error(), true), nil
 		}

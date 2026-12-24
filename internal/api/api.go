@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+type reasonKey struct{}
+
+// WithReason attaches the caller's one-sentence reason to ctx; the broker shows it to the human
+// approver as the agent's unverified claim.
+func WithReason(ctx context.Context, reason string) context.Context {
+	return context.WithValue(ctx, reasonKey{}, reason)
+}
+
+// ReasonFrom returns the reason attached by WithReason ("" when none).
+func ReasonFrom(ctx context.Context) string {
+	r, _ := ctx.Value(reasonKey{}).(string)
+	return r
+}
+
 // SecretInfo is what an agent may see about a secret.
 type SecretInfo struct {
 	Name     string     `json:"name"`

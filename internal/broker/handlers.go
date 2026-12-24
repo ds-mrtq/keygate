@@ -69,6 +69,7 @@ func decode(raw json.RawMessage, v any) error {
 }
 
 func (b *Broker) dispatch(ctx context.Context, req wire.Request, w *respWriter, peer string) error {
+	ctx = withCaller(ctx, req.Caller)
 	switch req.Cmd {
 	case wire.CmdStatus:
 		return b.cmdStatus(w)
@@ -113,7 +114,7 @@ func (b *Broker) dispatch(ctx context.Context, req wire.Request, w *respWriter, 
 		if err := decode(req.Args, &a); err != nil {
 			return err
 		}
-		z, err := b.authorize(ctx, s, a.Secret, authReq{argv: a.Argv, dir: a.Dir, agent: a.Agent}, peer)
+		z, err := b.authorize(ctx, s, a.Secret, authReq{argv: a.Argv, dir: a.Dir, agent: a.Agent, grantOnly: true}, peer)
 		if err != nil {
 			return err
 		}
@@ -191,7 +192,8 @@ func (b *Broker) dispatch(ctx context.Context, req wire.Request, w *respWriter, 
 				continue
 			}
 			cmd := "CHỌN bản giữ cho xung đột " + a.Name + ", giữ: " + a.Keep
-			if _, err := b.humanApprove(ctx, s, approvalReq{op: "resolve-conflict", command: cmd, peer: peer, mode: policy.ApprovalUserPresence}); err != nil {
+			if _, err := b.humanApprove(ctx, s, approvalReq{op: "resolve-conflict", command: cmd, peer: peer, mode: policy.ApprovalUserPresence,
+				card: resolveCard(secretItem(it.Name, it.Env, it.Kind), a.Keep)}); err != nil {
 				if !isPending(err) {
 					b.audBest(s, audit.Entry{Event: audit.EvDeny, Secret: a.Name, Approval: "resolve-conflict-refused", Peer: peer})
 				}
@@ -323,6 +325,8 @@ type authReq struct {
 	agent   string
 	as      string
 	resolve bool
+	// grantOnly: `kg grant` / request_grant asks for the permission without running anything.
+	grantOnly bool
 }
 
 type authz struct {
@@ -536,8 +540,12 @@ func (b *Broker) authorizeMany(ctx context.Context, s *session, names []string, 
 		for _, i := range idx {
 			prod = prod || policy.IsProd(names[i], zs[i].info.Env)
 		}
+		card, bind, err := b.grantCard(s, zs, names, idx, rq)
+		if err != nil {
+			return nil, err
+		}
 		res, err := b.humanApprove(ctx, s, approvalReq{op: "grant", secrets: secretList, command: cmd, agent: rq.agent, peer: peer,
-			prod: prod, mode: m, session: true})
+			prod: prod, mode: m, session: true, bind: bind, card: card, remember: shortestTTL(zs, idx)})
 		byMode2[m] = res.by
 		if err != nil {
 			if isPending(err) {
@@ -558,6 +566,17 @@ func (b *Broker) authorizeMany(ctx context.Context, s *session, names []string, 
 		}
 	}
 	return zs, nil
+}
+
+// shortestTTL words the shortest lifetime among the permissions being approved.
+func shortestTTL(zs []*authz, idx []int) string {
+	var d time.Duration
+	for _, i := range idx {
+		if t := zs[i].g.TTL; t > 0 && (d == 0 || t < d) {
+			d = t
+		}
+	}
+	return ttlVN(d)
 }
 
 const maxTemplate = 1 << 20
@@ -716,6 +735,7 @@ func (b *Broker) reveal(ctx context.Context, s *session, name, peer string) erro
 		return fmt.Errorf("%w: %q", store.ErrConflict, name)
 	}
 	res, err := b.humanApprove(ctx, s, approvalReq{op: "reveal", secrets: []string{name}, localOnly: true, peer: peer,
+		card:    revealCard(secretItem(name, info.Env, info.Kind)),
 		command: "HIỂN THỊ giá trị trên cửa sổ broker (kg reveal)", mode: policy.ApprovalUserPresence})
 	if err != nil {
 		b.mu.Lock()
@@ -824,13 +844,13 @@ func (b *Broker) cmdSet(ctx context.Context, s *session, a wire.SetArgs, peer st
 		fileBind = "sha256:" + hex.EncodeToString(sum[:])
 	}
 	if b.exists(s, r.Name) {
-		if _, err := b.humanApprove(ctx, s, approvalReq{op: "overwrite", secrets: []string{r.Name}, localOnly: true, peer: peer,
+		if _, err := b.humanApprove(ctx, s, approvalReq{op: "overwrite", secrets: []string{r.Name}, localOnly: true, peer: peer, card: overwriteCard(secretItem(r.Name, r.Env, r.Kind)),
 			command: "GHI ĐÈ secret đã có", mode: policy.ApprovalUserPresence, prod: policy.IsProd(r.Name, r.Env)}); err != nil {
 			return refused(err, "ghi đè")
 		}
 	}
 	if a.FromFile != "" {
-		if _, err := b.humanApprove(ctx, s, approvalReq{op: "set-file", secrets: []string{r.Name}, bind: fileBind, peer: peer,
+		if _, err := b.humanApprove(ctx, s, approvalReq{op: "set-file", secrets: []string{r.Name}, bind: fileBind, peer: peer, card: setFileCard(secretItem(r.Name, r.Env, r.Kind), a.FromFile),
 			command: "ĐỌC giá trị từ file " + a.FromFile, mode: policy.ApprovalUserPresence, prod: policy.IsProd(r.Name, r.Env)}); err != nil {
 			return refused(err, "đọc file")
 		}
@@ -877,6 +897,14 @@ func itemsProd(items []importItem) bool {
 		}
 	}
 	return false
+}
+
+func itemNames(items []importItem) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.req.Name
+	}
+	return out
 }
 
 func (b *Broker) cmdImport(ctx context.Context, s *session, a wire.ImportArgs, w *respWriter, peer string) error {
@@ -957,8 +985,9 @@ func (b *Broker) cmdImport(ctx context.Context, s *session, a wire.ImportArgs, w
 		}
 	}
 	cmd := fmt.Sprintf("NHẬP %d secret từ file %s (ghi đè %d tên đã có; ghi lại file nguồn: %v)", len(items), src, overwrites, a.Rewrite)
-	if _, err := b.humanApprove(ctx, s, approvalReq{op: "import", command: cmd, bind: bindItems(items), peer: peer, prod: itemsProd(items),
-		mode: policy.ApprovalUserPresence}); err != nil {
+	prod := itemsProd(items)
+	if _, err := b.humanApprove(ctx, s, approvalReq{op: "import", command: cmd, bind: bindItems(items), peer: peer, prod: prod,
+		mode: policy.ApprovalUserPresence, card: importCard(itemNames(items), src, overwrites, a.Rewrite, a.Gitleaks != "", prod)}); err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "import-refused", Peer: peer})
 		}
@@ -997,8 +1026,9 @@ func (b *Broker) cmdPolicyApply(ctx context.Context, s *session, w *respWriter, 
 	// Diff base: the last applied policy, only trusted if it still hashes to the MAC'd pin.
 	var base *policy.Policy
 	var oldVer uint64
+	pinned := ""
 	if h, v, err := policy.ReadPin(pinPath, mac); err == nil {
-		oldVer = v
+		oldVer, pinned = v, h
 		if kept, err := os.ReadFile(keptPath); err == nil && policy.Hash(kept) == h {
 			base, _ = policy.Parse(kept)
 		}
@@ -1006,7 +1036,8 @@ func (b *Broker) cmdPolicyApply(ctx context.Context, s *session, w *respWriter, 
 	h := policy.Hash(data)
 	detail, doc, nChange, nWarn := policyReview(polPath, base, p, oldVer, vaultSecrets(s)...)
 	cmd := fmt.Sprintf("áp dụng policy.yaml v%d: %d thay đổi, %d cảnh báo", oldVer+1, nChange, nWarn)
-	res, err := b.humanApprove(ctx, s, approvalReq{op: "policy", command: cmd, detail: detail, doc: doc, bind: h, peer: peer, mode: policy.ApprovalUserPresence})
+	res, err := b.humanApprove(ctx, s, approvalReq{op: "policy", command: cmd, detail: detail, doc: doc, bind: h, peer: peer, mode: policy.ApprovalUserPresence,
+		ver: oldVer + 1, card: b.policyApplyCard(s, base, p, nWarn, h == pinned)})
 	if err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "policy-refused", Peer: peer})
@@ -1041,6 +1072,23 @@ func (b *Broker) cmdPolicyApply(ctx context.Context, s *session, w *respWriter, 
 	b.audBest(s, audit.Entry{Event: audit.EvPolicy, Argv: []string{h, fmt.Sprintf("v%d", oldVer+1)}, Approval: apprName(res.by), Peer: peer})
 	w.ok(wire.PolicyResult{Hash: h, Grants: len(p.Grants)})
 	return nil
+}
+
+// policyApplyCard gathers what the policy card says about each secret from the vault.
+func (b *Broker) policyApplyCard(s *session, base, p *policy.Policy, warnings int, unchanged bool) *approve.Card {
+	in := policyCardInput{noBase: base == nil, total: len(p.Grants), warnings: warnings, unchanged: unchanged,
+		secrets: map[string]policy.SecretRef{}, kinds: map[string]string{}, sessionOpen: b.SessionOpen()}
+	var refs []policy.SecretRef
+	for _, it := range s.st.List() {
+		if it.Deleted || it.Name == "" {
+			continue
+		}
+		ref := policy.SecretRef{Name: it.Name, Env: it.Env}
+		refs = append(refs, ref)
+		in.secrets[it.Name], in.kinds[it.Name] = ref, it.Kind
+	}
+	in.changes = policy.Changes(base, p, refs...)
+	return policyCard(in)
 }
 
 // cmdDelete tombstones every named secret after ONE user-presence approval. Unknown names fail
@@ -1093,7 +1141,16 @@ func (b *Broker) deleteSecrets(ctx context.Context, s *session, names []string, 
 	for _, it := range infos {
 		prod = prod || policy.IsProd(it.Name, it.Env)
 	}
-	res, err := b.humanApprove(ctx, s, approvalReq{op: "delete", command: cmd, peer: peer, prod: prod, mode: policy.ApprovalUserPresence, localOnly: localOnly})
+	items := make([]approve.CardItem, len(infos))
+	for i, it := range infos {
+		items[i] = secretItem(it.Name, it.Env, it.Kind)
+	}
+	detail := ""
+	if len(infos) > maxDeleteItems { // the card lists only some: every name must be readable
+		detail = "Danh sách secret sẽ xóa:\n" + strings.Join(qs, "\n")
+	}
+	res, err := b.humanApprove(ctx, s, approvalReq{op: "delete", command: cmd, detail: detail, peer: peer, prod: prod, mode: policy.ApprovalUserPresence,
+		localOnly: localOnly, card: deleteCard(items)})
 	if err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "delete-refused", Peer: peer})
@@ -1117,7 +1174,14 @@ func (b *Broker) deleteSecrets(ctx context.Context, s *session, names []string, 
 // lines. It reads a plaintext file and decrypts, so it needs user-presence. No value leaves.
 func (b *Broker) compareDotenv(ctx context.Context, s *session, a wire.ImportArgs, items []importItem, w *respWriter, peer string) error {
 	cmd := fmt.Sprintf("SO SÁNH %d khóa của file %s với vault (chỉ trả trạng thái)", len(items), a.Dotenv)
-	ar, err := b.humanApprove(ctx, s, approvalReq{op: "compare", command: cmd, bind: bindItems(items), peer: peer, prod: itemsProd(items), mode: policy.ApprovalUserPresence})
+	prod, known := itemsProd(items), 0
+	for _, it := range items {
+		if b.exists(s, it.req.Name) {
+			known++
+		}
+	}
+	ar, err := b.humanApprove(ctx, s, approvalReq{op: "compare", command: cmd, bind: bindItems(items), peer: peer, prod: prod, mode: policy.ApprovalUserPresence,
+		card: compareCard(a.Dotenv, known, prod)})
 	if err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "compare-refused", Peer: peer})
@@ -1177,6 +1241,7 @@ func (b *Broker) cmdSame(ctx context.Context, s *session, names []string, w *res
 		return fail(wire.CodeBadRequest, "cần ít nhất hai tên")
 	}
 	vals := make([]string, len(names))
+	items := make([]approve.CardItem, len(names))
 	for i, n := range names {
 		n = strings.TrimSpace(n)
 		names[i] = n
@@ -1192,9 +1257,10 @@ func (b *Broker) cmdSame(ctx context.Context, s *session, names []string, w *res
 			return err
 		}
 		vals[i] = p.Value
+		items[i] = secretItem(it.Name, it.Env, it.Kind)
 	}
 	cmd := "SO SÁNH giá trị (chỉ trả same/diff): " + quoteNames(names)
-	if _, err := b.humanApprove(ctx, s, approvalReq{op: "same", command: cmd, peer: peer, localOnly: true, mode: policy.ApprovalUserPresence}); err != nil {
+	if _, err := b.humanApprove(ctx, s, approvalReq{op: "same", command: cmd, peer: peer, localOnly: true, mode: policy.ApprovalUserPresence, card: sameCard(items)}); err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "same-refused", Peer: peer})
 		}
@@ -1254,12 +1320,15 @@ func (b *Broker) cmdCopy(ctx context.Context, s *session, a wire.CopyArgs, w *re
 		dsts[r.Name] = true
 		jobs = append(jobs, job{r, p.Value, src})
 	}
-	var desc []string
-	for _, j := range jobs {
+	var desc, srcs []string
+	items := make([]approve.CardItem, len(jobs))
+	for i, j := range jobs {
+		items[i] = secretItem(j.req.Name, j.req.Env, j.req.Kind)
+		srcs = append(srcs, j.src)
 		desc = append(desc, strconv.Quote(approve.Sanitize(j.src, 100))+" -> "+strconv.Quote(approve.Sanitize(j.req.Name, 100)))
 	}
 	cmd := fmt.Sprintf("SAO CHÉP %d secret: %s", len(jobs), strings.Join(desc, ", "))
-	if _, err := b.humanApprove(ctx, s, approvalReq{op: "copy", command: cmd, peer: peer, localOnly: true, mode: policy.ApprovalUserPresence}); err != nil {
+	if _, err := b.humanApprove(ctx, s, approvalReq{op: "copy", command: cmd, peer: peer, localOnly: true, mode: policy.ApprovalUserPresence, card: copyCard(items, srcs)}); err != nil {
 		if !isPending(err) {
 			b.audBest(s, audit.Entry{Event: audit.EvDeny, Approval: "copy-refused", Peer: peer})
 		}
