@@ -459,10 +459,38 @@ func (b *Broker) sweepLocked(now time.Time) {
 		}
 	}
 	for _, pr := range b.pending {
-		if now.Unix() >= pr.p.Exp {
+		if pr.expired(now) {
+			b.dirty = b.dirty || pr.published // the phone still lists it
 			b.closeLocked(pr, approvalRes{}, errors.New("yêu cầu đã hết hạn"))
 		}
 	}
+}
+
+// sweep drops what expired while nobody asked or answered, so neither the phone nor the tray keeps it.
+func (b *Broker) sweep() {
+	now := b.cfg.Now()
+	b.rmu.Lock()
+	n := len(b.pending)
+	b.sweepLocked(now)
+	n -= len(b.pending)
+	b.rmu.Unlock()
+	if n > 0 {
+		b.changed()
+	}
+}
+
+func (pr *pendingReq) expired(now time.Time) bool { return now.Unix() >= pr.p.Exp }
+
+// openLocked is the requests visible on the phone that can still be answered. The caller holds rmu.
+func (b *Broker) openLocked() []*pendingReq {
+	now := b.cfg.Now()
+	var list []*pendingReq
+	for _, pr := range b.pending {
+		if pr.published && !pr.closed && !pr.expired(now) {
+			list = append(list, pr)
+		}
+	}
+	return list
 }
 
 // closeLocked finishes pr (idempotent). The caller holds rmu.
@@ -523,17 +551,11 @@ func (b *Broker) isPublished(pr *pendingReq) bool {
 	return pr.published
 }
 
-// publishedCount is the number of requests visible on the phone.
+// publishedCount is the number of requests a human can still answer on the phone.
 func (b *Broker) publishedCount() int {
 	b.rmu.Lock()
 	defer b.rmu.Unlock()
-	n := 0
-	for _, pr := range b.pending {
-		if pr.published && !pr.closed {
-			n++
-		}
-	}
-	return n
+	return len(b.openLocked())
 }
 
 func (b *Broker) leavePending(pr *pendingReq) {
@@ -659,12 +681,7 @@ func (b *Broker) unlockNow(by string, withSession bool) error {
 // this machine (tray menu): Review, then Hello. Cancelling a Review stops the walk.
 func (b *Broker) ApprovePendingLocal(ctx context.Context) error {
 	b.rmu.Lock()
-	var list []*pendingReq
-	for _, pr := range b.pending {
-		if pr.published && !pr.closed {
-			list = append(list, pr)
-		}
-	}
+	list := b.openLocked()
 	b.rmu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].p.Created < list[j].p.Created })
 	for _, pr := range list {
